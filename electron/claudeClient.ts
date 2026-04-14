@@ -1,7 +1,7 @@
 import Anthropic from '@anthropic-ai/sdk'
-import { WeeklyBreakdown, ThematicDay, InsightCard } from '../src/types'
+import { CalEvent, WeeklyBreakdown, ThematicDay, InsightCard } from '../src/types'
 
-const CATEGORIES = ['Work', 'Research', 'Personal', 'Classes', 'Social', 'Admin', 'Health', 'Other']
+const DEFAULT_CATEGORIES = ['Work', 'Research', 'Personal', 'Classes', 'Social', 'Admin', 'Health', 'Other']
 
 function makeClient(apiKey: string): Anthropic {
   return new Anthropic({ apiKey })
@@ -9,11 +9,44 @@ function makeClient(apiKey: string): Anthropic {
 
 const BATCH_SIZE = 50
 
+const INSIGHT_TYPES = new Set<InsightCard['type']>(['pattern', 'recommendation', 'flag'])
+
+function toInsightCard(item: unknown): InsightCard | null {
+  if (!item || typeof item !== 'object') return null
+
+  const candidate = item as Record<string, unknown>
+  const title = typeof candidate.title === 'string' ? candidate.title.trim() : ''
+  const body = typeof candidate.body === 'string' ? candidate.body.trim() : ''
+  const type = typeof candidate.type === 'string' ? candidate.type : ''
+
+  if (!title || !body) return null
+  if (!INSIGHT_TYPES.has(type as InsightCard['type'])) return null
+  if (body.length < 40) return null
+
+  return {
+    title,
+    body,
+    type: type as InsightCard['type']
+  }
+}
+
+function sanitizeInsights(raw: unknown): InsightCard[] {
+  if (!Array.isArray(raw)) return []
+
+  const cleaned = raw
+    .map(toInsightCard)
+    .filter((card): card is InsightCard => card !== null)
+
+  // Hard cap: never render more than 5 cards for a week.
+  return cleaned.slice(0, 5)
+}
+
 // Takes deduplicated normalized titles, returns { normalizedTitle: category }.
 // Only called for titles that missed both the cache and local keyword model.
 export async function categorizeUniqueTitles(
   uniqueTitles: string[],
-  apiKey: string
+  apiKey: string,
+  categories: string[] = DEFAULT_CATEGORIES
 ): Promise<Record<string, string>> {
   if (uniqueTitles.length === 0) return {}
 
@@ -28,7 +61,7 @@ export async function categorizeUniqueTitles(
       model: 'claude-sonnet-4-6',
       max_tokens: 4096,
       system: `You are a calendar categorization engine. Given a list of normalized event titles (format: "index | calendarName|title"), assign each a category.
-Valid categories: ${CATEGORIES.join(', ')}.
+Valid categories: ${categories.join(', ')}.
 Respond ONLY with a JSON object mapping the index number (as a string key) to category. No markdown, no explanation.
 Example: {"0": "Work", "1": "Personal"}`,
       messages: [{ role: 'user', content: lines }]
@@ -56,7 +89,8 @@ Example: {"0": "Work", "1": "Personal"}`,
 export async function generateThematicDays(
   weeklyBreakdowns: WeeklyBreakdown[],
   currentWeek: CalEvent[],
-  apiKey: string
+  apiKey: string,
+  intentions: string[] = []
 ): Promise<ThematicDay[]> {
   if (currentWeek.length === 0) return []
 
@@ -86,6 +120,10 @@ export async function generateThematicDays(
     return `${DAY_NAMES[Number(dow)]}: ${categories}`
   }).join('\n')
 
+  const intentionsBlock = intentions.length > 0
+    ? `\nUser's stated intentions for this week:\n${intentions.map((s, i) => `${i + 1}. ${s}`).join('\n')}\nFactor these priorities into your theme and fit score recommendations.\n`
+    : ''
+
   const prompt = `You are analyzing a user's calendar patterns to identify thematic days.
 
 Historical weekly breakdowns (last ${weeklyBreakdowns.length} weeks):
@@ -93,7 +131,7 @@ ${historyText || '(no history yet)'}
 
 Current week events by day:
 ${dayLines}
-
+${intentionsBlock}
 Analyze which days naturally cluster by category and return a JSON array of ThematicDay objects.
 Each object must have:
 - dayOfWeek: number (0=Sunday, 1=Monday, ..., 6=Saturday)
@@ -127,7 +165,8 @@ Example: [{"dayOfWeek": 1, "theme": "Deep Work", "fitScore": 82, "highSwitching"
 export async function generateInsights(
   weeklyBreakdowns: WeeklyBreakdown[],
   currentWeek: CalEvent[],
-  apiKey: string
+  apiKey: string,
+  intentions: string[] = []
 ): Promise<InsightCard[]> {
   if (currentWeek.length === 0 && weeklyBreakdowns.length === 0) return []
 
@@ -152,14 +191,26 @@ export async function generateInsights(
     .map(([cat, mins]) => `${cat}: ${Math.round(mins / 60 * 10) / 10}h`)
     .join(', ')
 
+  const intentionsBlock = intentions.length > 0
+    ? `\nUser's stated intentions for this week:\n${intentions.map((s, i) => `${i + 1}. ${s}`).join('\n')}\nFlag any misalignment between their actual calendar and these priorities. Celebrate alignment when present.\n`
+    : ''
+
   const prompt = `You are a productivity coach analyzing a user's calendar data.
 
 Historical weekly breakdowns:
 ${historyText || '(no history yet)'}
 
 Current week time by category: ${currentText || '(no data)'}
+${intentionsBlock}
+Generate insight cards that are concrete, evidence-based, and actionable.
+Rules:
+- Return 2-5 cards total (2-3 is preferred; never exceed 5).
+- It is OK to return fewer cards if signal is weak. Do not invent patterns.
+- Every card must reference specific evidence from the provided data (categories, hours, changes, or intention alignment/misalignment).
+- Avoid vague motivational language, filler, or generic productivity advice.
+- Recommendations must be specific and feasible next actions.
 
-Generate 3-5 insight cards about patterns, anomalies, or recommendations. Each card must have:
+Each card must have:
 - title: string (short, punchy)
 - body: string (2-3 sentences of insight)
 - type: one of "pattern", "recommendation", or "flag"
@@ -179,8 +230,7 @@ Example: [{"title": "Heavy Admin Week", "body": "Admin tasks took up 40% of your
 
   try {
     const parsed = JSON.parse(text)
-    if (Array.isArray(parsed)) return parsed as InsightCard[]
-    return []
+    return sanitizeInsights(parsed)
   } catch {
     console.error('[claudeClient] Failed to parse insights response:', text)
     return []

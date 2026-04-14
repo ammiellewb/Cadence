@@ -2,5 +2,6 @@ node_modules/
 dist/
 dist-electron/
 dist-app/
+.claude
 .env
 resources/cadence-helper

@@ -1,10 +1,42 @@
-import React from 'react'
+import React, { useState, useEffect, useMemo } from 'react'
+import { getISOWeek, getYear } from 'date-fns'
 import { useWeekData } from '../hooks/useWeekData'
-import { InsightCard } from '../types'
+import { InsightCard, WeeklyBreakdown } from '../types'
+import { getBridge } from '../bridge'
+import { TrendChart } from '../components/TrendChart'
 
 interface InsightsProps {
   weekKey: string
 }
+
+// ─── Range filter ─────────────────────────────────────────────────────────────
+
+const RANGE_OPTIONS = [
+  { label: '4W',  weeks: 4   },
+  { label: '8W',  weeks: 8   },
+  { label: '3M',  weeks: 13  },
+  { label: '4M',  weeks: 17  },
+  { label: '6M',  weeks: 26  },
+  { label: 'All', weeks: null },
+] as const
+
+type RangeLabel = typeof RANGE_OPTIONS[number]['label']
+
+const RANGE_STORAGE_KEY = 'cadence:trend-range'
+
+function loadSavedRange(): RangeLabel {
+  try {
+    const v = localStorage.getItem(RANGE_STORAGE_KEY)
+    if (v && RANGE_OPTIONS.some(r => r.label === v)) return v as RangeLabel
+  } catch {}
+  return 'All'
+}
+
+function saveRange(label: RangeLabel) {
+  try { localStorage.setItem(RANGE_STORAGE_KEY, label) } catch {}
+}
+
+// ─── Helpers ──────────────────────────────────────────────────────────────────
 
 const TYPE_CONFIG = {
   pattern: {
@@ -24,7 +56,30 @@ const TYPE_CONFIG = {
   }
 }
 
-function InsightCardItem({ card }: { card: InsightCard }) {
+function weekKeyOrdinal(weekKey: string): number | null {
+  const match = /^(\d{4})-W(\d{2})$/.exec(weekKey)
+  if (!match) return null
+  const year = Number.parseInt(match[1], 10)
+  const week = Number.parseInt(match[2], 10)
+  if (!Number.isFinite(year) || !Number.isFinite(week)) return null
+  return year * 100 + week
+}
+
+function currentWeekKey(): string {
+  const now = new Date()
+  return `${getYear(now)}-W${String(getISOWeek(now)).padStart(2, '0')}`
+}
+
+function isFutureWeek(weekKey: string): boolean {
+  const targetOrd  = weekKeyOrdinal(weekKey)
+  const currentOrd = weekKeyOrdinal(currentWeekKey())
+  if (targetOrd === null || currentOrd === null) return false
+  return targetOrd > currentOrd
+}
+
+// ─── Sub-components ───────────────────────────────────────────────────────────
+
+function InsightCardItem({ card }: Readonly<{ card: InsightCard }>) {
   const config = TYPE_CONFIG[card.type] ?? TYPE_CONFIG.pattern
 
   return (
@@ -43,37 +98,118 @@ function InsightCardItem({ card }: { card: InsightCard }) {
   )
 }
 
-export function Insights({ weekKey }: InsightsProps) {
-  const { analysis, loading } = useWeekData(weekKey)
+// ─── Main view ────────────────────────────────────────────────────────────────
 
-  const hasInsights = analysis && analysis.insights && analysis.insights.length > 0
+export function Insights({ weekKey }: Readonly<InsightsProps>) {
+  const { analysis, loading } = useWeekData(weekKey)
+  const futureWeek = isFutureWeek(weekKey)
+
+  const [breakdowns, setBreakdowns]       = useState<WeeklyBreakdown[]>([])
+  const [selectedRange, setSelectedRange] = useState<RangeLabel>(loadSavedRange)
+  const insights = analysis?.insights ?? []
+
+  // Fetch enough history to cover any range (2 years)
+  useEffect(() => {
+    getBridge().getHistoricalBreakdowns(104).then(setBreakdowns)
+  }, [])
+
+  function handleRangeChange(label: RangeLabel) {
+    setSelectedRange(label)
+    saveRange(label)
+  }
+
+  function handleRangeButtonClick(
+    e: React.MouseEvent<HTMLButtonElement>,
+    label: RangeLabel
+  ) {
+    handleRangeChange(label)
+
+    // Ensure no previously focused range button keeps a native focus ring.
+    const active = document.activeElement
+    if (active instanceof HTMLElement) active.blur()
+    e.currentTarget.blur()
+  }
+
+  const filteredBreakdowns = useMemo(() => {
+    const range = RANGE_OPTIONS.find(r => r.label === selectedRange)
+    if (!range?.weeks) return breakdowns
+    return breakdowns.slice(-range.weeks)
+  }, [breakdowns, selectedRange])
+
+  const hasInsights = insights.length > 0
+  let insightsBody: React.ReactNode
+  if (loading) {
+    insightsBody = <div style={styles.loading}>Loading…</div>
+  } else if (hasInsights) {
+    insightsBody = (
+      <div style={styles.list}>
+        {insights.map(card => (
+          <InsightCardItem key={card.title} card={card} />
+        ))}
+      </div>
+    )
+  } else {
+    insightsBody = (
+      <div style={styles.empty}>
+        <div style={styles.emptyIcon}>◎</div>
+        <div style={styles.emptyTitle}>
+          {futureWeek ? 'Insights are disabled for future weeks' : 'No insights for this week'}
+        </div>
+        <p style={styles.emptyBody}>
+          {futureWeek
+            ? 'Insights are generated only for past and current weeks.'
+            : 'Insights are generated after events are synced and categorized. Make sure your Anthropic API key is configured and trigger a sync.'}
+        </p>
+      </div>
+    )
+  }
 
   return (
     <div style={styles.container}>
       <h2 style={styles.heading}>Insights</h2>
-      <p style={styles.subtitle}>AI-generated patterns, flags, and recommendations for your schedule.</p>
 
-      {loading ? (
-        <div style={styles.loading}>Loading…</div>
-      ) : hasInsights ? (
-        <div style={styles.list}>
-          {analysis!.insights.map((card, i) => (
-            <InsightCardItem key={i} card={card} />
-          ))}
+      {/* Historical trend chart */}
+      <section style={styles.section}>
+        <div style={styles.chartHeader}>
+          <h3 style={styles.sectionTitle}>Category trend</h3>
+          <div style={styles.rangeFilters}>
+            {RANGE_OPTIONS.map(r => {
+              const isSelected = selectedRange === r.label
+              return (
+                <button
+                  type="button"
+                  key={r.label}
+                  style={{
+                    ...styles.rangeBtn,
+                    border: isSelected
+                      ? '1px solid var(--color-text-secondary)'
+                      : '1px solid var(--color-border)',
+                    background: isSelected ? 'var(--color-surface)' : 'transparent',
+                    color: isSelected ? 'var(--color-text)' : 'var(--color-text-secondary)'
+                  }}
+                  aria-pressed={isSelected}
+                  onClick={e => handleRangeButtonClick(e, r.label)}
+                >
+                  {r.label}
+                </button>
+              )
+            })}
+          </div>
         </div>
-      ) : (
-        <div style={styles.empty}>
-          <div style={styles.emptyIcon}>◎</div>
-          <div style={styles.emptyTitle}>No insights yet</div>
-          <p style={styles.emptyBody}>
-            Insights are generated after your calendar events are synced and categorized.
-            Make sure your Anthropic API key is configured and trigger a sync.
-          </p>
-        </div>
-      )}
+        <TrendChart breakdowns={filteredBreakdowns} />
+      </section>
+
+      {/* Per-week AI cards */}
+      <section style={styles.section}>
+        <h3 style={styles.sectionTitle}>Analysis for {weekKey}</h3>
+
+        {insightsBody}
+      </section>
     </div>
   )
 }
+
+// ─── Styles ───────────────────────────────────────────────────────────────────
 
 const styles: Record<string, React.CSSProperties> = {
   container: {
@@ -89,10 +225,43 @@ const styles: Record<string, React.CSSProperties> = {
     fontWeight: 700,
     color: 'var(--color-text)'
   },
-  subtitle: {
-    fontSize: 14,
+  section: {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: 14
+  },
+  chartHeader: {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12
+  },
+  sectionTitle: {
+    fontSize: 13,
+    fontWeight: 600,
     color: 'var(--color-text-secondary)',
-    marginTop: -16
+    textTransform: 'uppercase' as const,
+    letterSpacing: '0.7px'
+  },
+  rangeFilters: {
+    display: 'flex',
+    gap: 4
+  },
+  rangeBtn: {
+    padding: '3px 9px',
+    borderRadius: 5,
+    appearance: 'none',
+    WebkitAppearance: 'none',
+    fontSize: 11,
+    fontWeight: 500,
+    fontFamily: 'inherit',
+    background: 'transparent',
+    color: 'var(--color-text-secondary)',
+    border: '1px solid var(--color-border)',
+    cursor: 'pointer',
+    transition: 'background 0.12s, color 0.12s, border-color 0.12s',
+    outline: 'none',
+    boxShadow: 'none'
   },
   list: {
     display: 'flex',
@@ -112,7 +281,7 @@ const styles: Record<string, React.CSSProperties> = {
     display: 'flex',
     alignItems: 'center',
     gap: 10,
-    flexWrap: 'wrap'
+    flexWrap: 'wrap' as const
   },
   typeIcon: {
     fontSize: 16,
@@ -121,7 +290,7 @@ const styles: Record<string, React.CSSProperties> = {
   typeBadge: {
     fontSize: 10,
     fontWeight: 600,
-    textTransform: 'uppercase',
+    textTransform: 'uppercase' as const,
     letterSpacing: '0.6px',
     padding: '2px 7px',
     borderRadius: 10,

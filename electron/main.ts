@@ -14,7 +14,16 @@ import {
   getCachedCategory,
   writeCache,
   bumpCacheSeen,
-  setEventCategory
+  setEventCategory,
+  getIntentions,
+  saveIntentions,
+  getCacheEntries,
+  deleteCacheEntry,
+  getCategories,
+  addCategory,
+  updateCategoryName,
+  updateCategoryColor,
+  deleteCategory
 } from './db'
 import { syncCalendars } from './calendarSync'
 import { parseIcsFile } from './icsParser'
@@ -29,6 +38,11 @@ const CONFIG_FILE_NAME = 'cadence-config.json'
 
 interface AppConfig {
   apiKey?: string
+}
+
+function saveConfig(userDataPath: string, config: AppConfig): void {
+  const configPath = path.join(userDataPath, CONFIG_FILE_NAME)
+  fs.writeFileSync(configPath, JSON.stringify(config, null, 2), 'utf-8')
 }
 
 function loadConfig(userDataPath: string): AppConfig {
@@ -77,6 +91,24 @@ function currentWeekKey(): string {
   return `${year}-W${String(week).padStart(2, '0')}`
 }
 
+function weekKeyOrdinal(weekKey: string): number | null {
+  const match = weekKey.match(/^(\d{4})-W(\d{2})$/)
+  if (!match) return null
+
+  const year = Number(match[1])
+  const week = Number(match[2])
+  if (!Number.isFinite(year) || !Number.isFinite(week)) return null
+
+  return year * 100 + week
+}
+
+function isFutureWeek(weekKey: string): boolean {
+  const target = weekKeyOrdinal(weekKey)
+  const current = weekKeyOrdinal(currentWeekKey())
+  if (target === null || current === null) return false
+  return target > current
+}
+
 // ─── App state ────────────────────────────────────────────────────────────────
 
 let mainWindow: BrowserWindow | null = null
@@ -121,8 +153,10 @@ async function runCategorizationPipeline(apiKey: string): Promise<void> {
   const uniqueTitles = [...claudeQueue.keys()]
   console.log(`[categorization] Sending ${uniqueTitles.length} unique titles to Claude`)
 
+  const categoryNames = getCategories(db).map(c => c.name)
+
   try {
-    const results = await categorizeUniqueTitles(uniqueTitles, apiKey)
+    const results = await categorizeUniqueTitles(uniqueTitles, apiKey, categoryNames)
     for (const [normalizedTitle, category] of Object.entries(results)) {
       writeCache(db, normalizedTitle, category, 0.8, 'claude')
       for (const id of claudeQueue.get(normalizedTitle) ?? []) {
@@ -137,6 +171,8 @@ async function runCategorizationPipeline(apiKey: string): Promise<void> {
 // ─── Analysis helper ─────────────────────────────────────────────────────────
 
 async function analyzeWeek(weekKey: string, apiKey: string): Promise<void> {
+  if (isFutureWeek(weekKey)) return
+
   const events = getWeekEvents(db, weekKey)
   if (events.length === 0) return
 
@@ -144,11 +180,24 @@ async function analyzeWeek(weekKey: string, apiKey: string): Promise<void> {
   // Events still missing a category (e.g. Claude batch failure) fall back to 'Other' for display only.
   const categorizedEvents = getWeekEvents(db, weekKey)
 
-  // Compute breakdown
-  const totalMinutes = categorizedEvents.reduce((sum, e) => sum + e.durationMinutes, 0)
+  const isTimedAnalysisEvent = (e: typeof categorizedEvents[number]) => {
+    if (e.isAllDay) return false
+    if (e.durationMinutes >= 1440) return false
+
+    const sameDay =
+      e.start.getFullYear() === e.end.getFullYear() &&
+      e.start.getMonth() === e.end.getMonth() &&
+      e.start.getDate() === e.end.getDate()
+
+    return sameDay
+  }
+
+  // Compute breakdown from timed, single-day events only.
+  const timedEvents = categorizedEvents.filter(isTimedAnalysisEvent)
+  const totalMinutes = timedEvents.reduce((sum, e) => sum + e.durationMinutes, 0)
   const breakdown: Record<string, number> = {}
   if (totalMinutes > 0) {
-    for (const e of categorizedEvents) {
+    for (const e of timedEvents) {
       const cat = e.category ?? 'Other'
       breakdown[cat] = (breakdown[cat] ?? 0) + e.durationMinutes
     }
@@ -157,20 +206,23 @@ async function analyzeWeek(weekKey: string, apiKey: string): Promise<void> {
     }
   }
 
-  // Get history for thematic days and insights
-  const recentBreakdowns = getRecentWeeklyBreakdowns(db, 8)
+  // Get history strictly before this week — never include the current or future weeks
+  // as context when generating insights (prevents data leakage from future calendar entries)
+  const recentBreakdowns = getRecentWeeklyBreakdowns(db, 8, weekKey)
+  const intentionsRow = getIntentions(db, weekKey)
+  const intentions = intentionsRow?.intentions ?? []
 
   let themes: ThematicDay[] = []
   let insights: InsightCard[] = []
 
   try {
-    themes = await generateThematicDays(recentBreakdowns, categorizedEvents, apiKey)
+    themes = await generateThematicDays(recentBreakdowns, timedEvents, apiKey, intentions)
   } catch (err) {
     console.error('[main] generateThematicDays failed:', err)
   }
 
   try {
-    insights = await generateInsights(recentBreakdowns, categorizedEvents, apiKey)
+    insights = await generateInsights(recentBreakdowns, timedEvents, apiKey, intentions)
   } catch (err) {
     console.error('[main] generateInsights failed:', err)
   }
@@ -271,8 +323,22 @@ function registerIpcHandlers(): void {
     }
   })
 
-  ipcMain.handle('get-week-analysis', (_event, weekKey: string) => {
+  ipcMain.handle('get-week-analysis', async (_event, weekKey: string) => {
     try {
+      if (isFutureWeek(weekKey)) return null
+
+      const existing = getWeekAnalysis(db, weekKey)
+      if (existing) return existing
+
+      // Lazy-generate analysis for historical weeks when the user opens them.
+      const apiKey = getApiKey(app.getPath('userData'))
+      if (!apiKey) return null
+
+      const events = getWeekEvents(db, weekKey)
+      if (events.length === 0) return null
+
+      await runCategorizationPipeline(apiKey)
+      await analyzeWeek(weekKey, apiKey)
       return getWeekAnalysis(db, weekKey)
     } catch (err) {
       console.error('[main] get-week-analysis error:', err)
@@ -302,6 +368,163 @@ function registerIpcHandlers(): void {
     }
   })
 
+  // ── Settings ────────────────────────────────────────────────────────────────
+
+  ipcMain.handle('get-api-key', () => {
+    const key = getApiKey(app.getPath('userData'))
+    if (!key) return { configured: false, masked: '' }
+    const masked = key.length > 12
+      ? `${key.slice(0, 10)}…${key.slice(-4)}`
+      : '(configured)'
+    return { configured: true, masked }
+  })
+
+  ipcMain.handle('save-api-key', (_event, key: string) => {
+    try {
+      const userDataPath = app.getPath('userData')
+      const existing = loadConfig(userDataPath)
+      saveConfig(userDataPath, { ...existing, apiKey: key.trim() })
+      return { success: true }
+    } catch (err) {
+      console.error('[main] save-api-key error:', err)
+      return { success: false }
+    }
+  })
+
+  ipcMain.handle('get-cache-entries', () => {
+    try {
+      return getCacheEntries(db)
+    } catch (err) {
+      console.error('[main] get-cache-entries error:', err)
+      return []
+    }
+  })
+
+  ipcMain.handle('update-cache-entry', (_event, normalizedTitle: string, newCategory: string) => {
+    try {
+      // Update cache with user confidence (highest priority)
+      writeCache(db, normalizedTitle, newCategory, 1.0, 'user')
+
+      // Update all events whose titles normalize to this key
+      const calendarName = normalizedTitle.split('|')[0]
+      const rows = db.prepare(
+        'SELECT id, title, calendar_name FROM events WHERE calendar_name = ?'
+      ).all(calendarName) as Array<{ id: string; title: string; calendar_name: string }>
+
+      for (const row of rows) {
+        if (normalizeTitle(row.title, row.calendar_name) === normalizedTitle) {
+          setEventCategory(db, row.id, newCategory)
+        }
+      }
+
+      return { success: true }
+    } catch (err) {
+      console.error('[main] update-cache-entry error:', err)
+      return { success: false }
+    }
+  })
+
+  ipcMain.handle('delete-cache-entry', (_event, normalizedTitle: string) => {
+    try {
+      deleteCacheEntry(db, normalizedTitle)
+      return { success: true }
+    } catch (err) {
+      console.error('[main] delete-cache-entry error:', err)
+      return { success: false }
+    }
+  })
+
+  // ── Category management ─────────────────────────────────────────────────────
+
+  ipcMain.handle('get-categories', () => {
+    try {
+      return getCategories(db)
+    } catch (err) {
+      console.error('[main] get-categories error:', err)
+      return []
+    }
+  })
+
+  ipcMain.handle('add-category', (_event, name: string, color: string) => {
+    try {
+      addCategory(db, name, color)
+      return { success: true }
+    } catch (err) {
+      console.error('[main] add-category error:', err)
+      return { success: false }
+    }
+  })
+
+  ipcMain.handle('update-category-color', (_event, name: string, color: string) => {
+    try {
+      updateCategoryColor(db, name, color)
+      return { success: true }
+    } catch (err) {
+      console.error('[main] update-category-color error:', err)
+      return { success: false }
+    }
+  })
+
+  ipcMain.handle('update-category-name', (_event, oldName: string, newName: string) => {
+    try {
+      updateCategoryName(db, oldName, newName)
+      return { success: true }
+    } catch (err) {
+      console.error('[main] update-category-name error:', err)
+      return { success: false }
+    }
+  })
+
+  ipcMain.handle('delete-category', (_event, name: string) => {
+    try {
+      deleteCategory(db, name)
+      return { success: true }
+    } catch (err) {
+      console.error('[main] delete-category error:', err)
+      return { success: false }
+    }
+  })
+
+  ipcMain.handle('get-intentions', (_event, weekKey: string) => {
+    try {
+      return getIntentions(db, weekKey)
+    } catch (err) {
+      console.error('[main] get-intentions error:', err)
+      return null
+    }
+  })
+
+  ipcMain.handle('save-intentions', async (_event, weekKey: string, intentions: string[]) => {
+    try {
+      const filtered = intentions.map(s => s.trim()).filter(Boolean).slice(0, 3)
+      saveIntentions(db, weekKey, filtered)
+      // Invalidate cached analysis so it regenerates with the new intentions
+      db.prepare('DELETE FROM weekly_analysis WHERE week_key = ?').run(weekKey)
+      const apiKey = getApiKey(app.getPath('userData'))
+      if (apiKey) {
+        analyzeWeek(weekKey, apiKey).catch(err =>
+          console.error('[main] Re-analysis after intentions save failed:', err)
+        )
+      }
+      return { success: true }
+    } catch (err) {
+      console.error('[main] save-intentions error:', err)
+      return { success: false }
+    }
+  })
+
+  ipcMain.handle('get-historical-breakdowns', (_event, count: number) => {
+    try {
+      // getRecentWeeklyBreakdowns returns DESC; reverse to chronological for the chart
+      return getRecentWeeklyBreakdowns(db, count)
+        .filter(wb => !isFutureWeek(wb.weekKey))
+        .reverse()
+    } catch (err) {
+      console.error('[main] get-historical-breakdowns error:', err)
+      return []
+    }
+  })
+
   ipcMain.handle('import-ics', async (_event, filePath: string) => {
     try {
       const events = parseIcsFile(filePath)
@@ -324,6 +547,7 @@ function registerIpcHandlers(): void {
         }))]
 
         for (const weekKey of weekKeys) {
+          if (isFutureWeek(weekKey)) continue
           await analyzeWeek(weekKey, apiKey)
         }
       }
@@ -354,6 +578,16 @@ app.whenReady().then(() => {
     console.error('[main] Failed to initialize database:', err)
     app.quit()
     return
+  }
+
+  // Purge any stored analysis for future weeks — these should never have been saved
+  // and would contaminate historical insights if left in the DB.
+  const thisWeek = currentWeekKey()
+  const purged = db.prepare(
+    `DELETE FROM weekly_analysis WHERE week_key > ?`
+  ).run(thisWeek)
+  if (purged.changes > 0) {
+    console.warn(`[main] Purged ${purged.changes} future-week analysis row(s) from DB`)
   }
 
   registerIpcHandlers()

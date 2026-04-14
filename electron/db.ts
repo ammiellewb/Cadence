@@ -22,10 +22,15 @@ export function initDb(dbPath: string): Database.Database {
       start_ts INTEGER,
       end_ts INTEGER,
       duration_minutes INTEGER,
+      is_all_day INTEGER NOT NULL DEFAULT 0,
       category TEXT,
       source TEXT,
       week_key TEXT
     );
+
+    CREATE INDEX IF NOT EXISTS idx_events_week_key ON events(week_key);
+    CREATE INDEX IF NOT EXISTS idx_events_category  ON events(category);
+    CREATE INDEX IF NOT EXISTS idx_events_dedup_key ON events(calendar_name, start_ts, title);
 
     CREATE TABLE IF NOT EXISTS weekly_analysis (
       week_key TEXT PRIMARY KEY,
@@ -42,6 +47,13 @@ export function initDb(dbPath: string): Database.Database {
       events_imported INTEGER
     );
 
+    CREATE TABLE IF NOT EXISTS weekly_intentions (
+      week_key TEXT PRIMARY KEY,
+      intentions_json TEXT NOT NULL,
+      created_at INTEGER,
+      updated_at INTEGER
+    );
+
     CREATE TABLE IF NOT EXISTS title_category_cache (
       normalized_title TEXT PRIMARY KEY,
       category TEXT NOT NULL,
@@ -50,6 +62,65 @@ export function initDb(dbPath: string): Database.Database {
       seen_count INTEGER DEFAULT 1,
       last_seen INTEGER
     );
+
+    CREATE TABLE IF NOT EXISTS categories (
+      name TEXT PRIMARY KEY,
+      color TEXT NOT NULL,
+      is_default INTEGER NOT NULL DEFAULT 0,
+      sort_order INTEGER NOT NULL DEFAULT 999
+    );
+  `)
+
+  // Seed default categories (INSERT OR IGNORE so existing rows are untouched)
+  const insertCat = db.prepare(`
+    INSERT OR IGNORE INTO categories (name, color, is_default, sort_order)
+    VALUES (?, ?, 1, ?)
+  `)
+  const defaults = [
+    ['Work',     '#4A90D9', 0],
+    ['Research', '#7B68EE', 1],
+    ['Personal', '#52C41A', 2],
+    ['Classes',  '#FA8C16', 3],
+    ['Social',   '#F759AB', 4],
+    ['Admin',    '#69C0FF', 5],
+    ['Health',   '#73D13D', 6],
+    ['Other',    '#8C8C8C', 7],
+  ] as const
+  for (const [name, color, order] of defaults) {
+    insertCat.run(name, color, order)
+  }
+
+  // Migrate existing DBs that predate the is_all_day column
+  try {
+    db.exec(`ALTER TABLE events ADD COLUMN is_all_day INTEGER NOT NULL DEFAULT 0`)
+  } catch {
+    // Column already exists — no-op
+  }
+
+  // Backfill all-day where older imports stored full-day blocks as timed events.
+  db.exec(`
+    UPDATE events
+    SET is_all_day = 1
+    WHERE is_all_day = 0
+      AND duration_minutes % 1440 = 0
+      AND strftime('%H:%M:%S', start_ts / 1000, 'unixepoch', 'localtime') = '00:00:00'
+      AND strftime('%H:%M:%S', end_ts / 1000, 'unixepoch', 'localtime') = '00:00:00'
+  `)
+
+  // Remove accidental duplicate imports: exact same calendar + start time + title.
+  // Keep a categorized row when available, otherwise keep the earliest row.
+  db.exec(`
+    WITH ranked AS (
+      SELECT
+        rowid,
+        ROW_NUMBER() OVER (
+          PARTITION BY calendar_name, start_ts, title
+          ORDER BY CASE WHEN category IS NOT NULL THEN 0 ELSE 1 END, rowid ASC
+        ) AS rn
+      FROM events
+    )
+    DELETE FROM events
+    WHERE rowid IN (SELECT rowid FROM ranked WHERE rn > 1)
   `)
 
   return db
@@ -62,9 +133,9 @@ function computeWeekKey(date: Date): string {
 }
 
 export function upsertEvents(db: Database.Database, events: CalEvent[]): void {
-  const stmt = db.prepare(`
-    INSERT INTO events (id, title, calendar_name, calendar_color, start_ts, end_ts, duration_minutes, category, source, week_key)
-    VALUES (@id, @title, @calendarName, @calendarColor, @startTs, @endTs, @durationMinutes, @category, @source, @weekKey)
+  const upsertByIdStmt = db.prepare(`
+    INSERT INTO events (id, title, calendar_name, calendar_color, start_ts, end_ts, duration_minutes, is_all_day, category, source, week_key)
+    VALUES (@id, @title, @calendarName, @calendarColor, @startTs, @endTs, @durationMinutes, @isAllDay, @category, @source, @weekKey)
     ON CONFLICT(id) DO UPDATE SET
       title = excluded.title,
       calendar_name = excluded.calendar_name,
@@ -72,21 +143,57 @@ export function upsertEvents(db: Database.Database, events: CalEvent[]): void {
       start_ts = excluded.start_ts,
       end_ts = excluded.end_ts,
       duration_minutes = excluded.duration_minutes,
-      category = excluded.category,
+      is_all_day = excluded.is_all_day,
+      category = COALESCE(events.category, excluded.category),
       source = excluded.source,
       week_key = excluded.week_key
   `)
 
+  const findDuplicateStmt = db.prepare(`
+    SELECT id FROM events
+    WHERE calendar_name = ? AND start_ts = ? AND title = ?
+    LIMIT 1
+  `)
+
+  const updateDuplicateStmt = db.prepare(`
+    UPDATE events
+    SET
+      calendar_color = @calendarColor,
+      end_ts = @endTs,
+      duration_minutes = @durationMinutes,
+      is_all_day = @isAllDay,
+      source = @source,
+      week_key = @weekKey
+    WHERE id = @id
+  `)
+
   const upsertMany = db.transaction((evts: CalEvent[]) => {
     for (const e of evts) {
-      stmt.run({
+      const startTs = e.start.getTime()
+      const duplicate = findDuplicateStmt.get(e.calendarName, startTs, e.title) as { id: string } | undefined
+
+      if (duplicate && duplicate.id !== e.id) {
+        updateDuplicateStmt.run({
+          id: duplicate.id,
+          calendarColor: e.calendarColor,
+          endTs: e.end.getTime(),
+          durationMinutes: e.durationMinutes,
+          isAllDay: e.isAllDay ? 1 : 0,
+          source: e.source,
+          weekKey: computeWeekKey(e.start)
+        })
+        continue
+      }
+
+      upsertByIdStmt.run({
         id: e.id,
         title: e.title,
         calendarName: e.calendarName,
         calendarColor: e.calendarColor,
-        startTs: e.start.getTime(),
+        startTs,
         endTs: e.end.getTime(),
         durationMinutes: e.durationMinutes,
+        isAllDay: e.isAllDay ? 1 : 0,
         category: e.category ?? null,
         source: e.source,
         weekKey: computeWeekKey(e.start)
@@ -110,6 +217,7 @@ export function getWeekEvents(db: Database.Database, weekKey: string): CalEvent[
     start: new Date(row.start_ts),
     end: new Date(row.end_ts),
     durationMinutes: row.duration_minutes,
+    isAllDay: row.is_all_day === 1,
     category: row.category ?? undefined,
     source: row.source as 'eventkit' | 'ics'
   }))
@@ -156,12 +264,23 @@ export function logSync(db: Database.Database, source: string, count: number): v
   `).run(Date.now(), source, count)
 }
 
-export function getRecentWeeklyBreakdowns(db: Database.Database, count: number): WeeklyBreakdown[] {
-  const rows = db.prepare(`
-    SELECT week_key, breakdown_json FROM weekly_analysis
-    ORDER BY week_key DESC
-    LIMIT ?
-  `).all(count) as any[]
+export function getRecentWeeklyBreakdowns(
+  db: Database.Database,
+  count: number,
+  beforeWeekKey?: string   // exclusive upper bound — omit to get all recent
+): WeeklyBreakdown[] {
+  const rows = beforeWeekKey
+    ? db.prepare(`
+        SELECT week_key, breakdown_json FROM weekly_analysis
+        WHERE week_key < ?
+        ORDER BY week_key DESC
+        LIMIT ?
+      `).all(beforeWeekKey, count) as any[]
+    : db.prepare(`
+        SELECT week_key, breakdown_json FROM weekly_analysis
+        ORDER BY week_key DESC
+        LIMIT ?
+      `).all(count) as any[]
 
   return rows.map(row => ({
     weekKey: row.week_key,
@@ -182,6 +301,7 @@ export function getUncategorizedEvents(db: Database.Database): CalEvent[] {
     start: new Date(row.start_ts),
     end: new Date(row.end_ts),
     durationMinutes: row.duration_minutes,
+    isAllDay: row.is_all_day === 1,
     category: undefined,
     source: row.source as 'eventkit' | 'ics'
   }))
@@ -230,10 +350,111 @@ export function getCacheSize(db: Database.Database): number {
   return row.count
 }
 
+export function getIntentions(
+  db: Database.Database,
+  weekKey: string
+): { intentions: string[]; updatedAt: number } | null {
+  const row = db.prepare(
+    'SELECT intentions_json, updated_at FROM weekly_intentions WHERE week_key = ?'
+  ).get(weekKey) as { intentions_json: string; updated_at: number } | undefined
+  if (!row) return null
+  return {
+    intentions: JSON.parse(row.intentions_json),
+    updatedAt: row.updated_at
+  }
+}
+
+export function saveIntentions(
+  db: Database.Database,
+  weekKey: string,
+  intentions: string[]
+): void {
+  const now = Date.now()
+  db.prepare(`
+    INSERT INTO weekly_intentions (week_key, intentions_json, created_at, updated_at)
+    VALUES (?, ?, ?, ?)
+    ON CONFLICT(week_key) DO UPDATE SET
+      intentions_json = excluded.intentions_json,
+      updated_at = excluded.updated_at
+  `).run(weekKey, JSON.stringify(intentions), now, now)
+}
+
 export function getAllCacheEntries(
   db: Database.Database
 ): Array<{ normalized_title: string; category: string; seen_count: number }> {
   return db.prepare(
     'SELECT normalized_title, category, seen_count FROM title_category_cache'
   ).all() as any[]
+}
+
+export interface CacheRow {
+  normalized_title: string
+  category: string
+  confidence: number
+  source: string
+  seen_count: number
+  last_seen: number
+}
+
+export function getCacheEntries(db: Database.Database): CacheRow[] {
+  return db.prepare(`
+    SELECT normalized_title, category, confidence, source, seen_count, last_seen
+    FROM title_category_cache
+    ORDER BY seen_count DESC
+  `).all() as CacheRow[]
+}
+
+export function deleteCacheEntry(db: Database.Database, normalizedTitle: string): void {
+  db.prepare('DELETE FROM title_category_cache WHERE normalized_title = ?').run(normalizedTitle)
+}
+
+// ─── Category management ──────────────────────────────────────────────────────
+
+export interface Category {
+  name: string
+  color: string
+  is_default: boolean
+  sort_order: number
+}
+
+export function getCategories(db: Database.Database): Category[] {
+  return (db.prepare(`
+    SELECT name, color, is_default, sort_order
+    FROM categories
+    ORDER BY sort_order ASC, name ASC
+  `).all() as any[]).map(r => ({ ...r, is_default: r.is_default === 1 }))
+}
+
+export function addCategory(db: Database.Database, name: string, color: string): void {
+  db.prepare(`
+    INSERT INTO categories (name, color, is_default, sort_order) VALUES (?, ?, 0, 999)
+  `).run(name.trim(), color)
+}
+
+export function updateCategoryColor(db: Database.Database, name: string, color: string): void {
+  db.prepare('UPDATE categories SET color = ? WHERE name = ?').run(color, name)
+}
+
+export function updateCategoryName(
+  db: Database.Database,
+  oldName: string,
+  newName: string
+): void {
+  const trimmed = newName.trim()
+  if (!trimmed || trimmed === oldName) return
+
+  db.transaction(() => {
+    db.prepare('UPDATE categories SET name = ? WHERE name = ?').run(trimmed, oldName)
+    db.prepare('UPDATE events SET category = ? WHERE category = ?').run(trimmed, oldName)
+    db.prepare('UPDATE title_category_cache SET category = ? WHERE category = ?').run(trimmed, oldName)
+  })()
+}
+
+export function deleteCategory(db: Database.Database, name: string): void {
+  // Reassign any events/cache entries to 'Other' then remove the category
+  db.transaction(() => {
+    db.prepare(`UPDATE events SET category = 'Other' WHERE category = ?`).run(name)
+    db.prepare(`UPDATE title_category_cache SET category = 'Other' WHERE category = ?`).run(name)
+    db.prepare('DELETE FROM categories WHERE name = ? AND is_default = 0').run(name)
+  })()
 }

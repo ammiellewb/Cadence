@@ -8,7 +8,7 @@ store.requestFullAccessToEvents { granted, _ in
   guard granted else { print("[]"); sema.signal(); return }
 
   let cal = Calendar.current
-  let start = cal.date(byAdding: .month, value: -6, to: Date())!
+  let start = cal.date(byAdding: .year, value: -10, to: Date())!
   let end   = cal.date(byAdding: .month, value: 3,  to: Date())!
   let pred  = store.predicateForEvents(withStart: start, end: end, calendars: nil)
   let events = store.events(matching: pred)
@@ -20,6 +20,7 @@ store.requestFullAccessToEvents { granted, _ in
     "calendarColor": e.calendar.cgColor.map { _ in "#888" } ?? "#888",
     "start":        e.startDate.timeIntervalSince1970 * 1000,
     "end":          e.endDate.timeIntervalSince1970   * 1000,
+    "isAllDay":     e.isAllDay,
     "source":       "eventkit"
   ]}
 

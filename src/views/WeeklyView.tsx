@@ -1,5 +1,5 @@
-import React from 'react'
-import { addWeeks, startOfISOWeek } from 'date-fns'
+import React, { useState } from 'react'
+import { addWeeks, getISOWeek, getYear, startOfISOWeek } from 'date-fns'
 import { useWeekData } from '../hooks/useWeekData'
 import { BreakdownBar } from '../components/BreakdownBar'
 import { ContextStrip } from '../components/ContextStrip'
@@ -27,8 +27,28 @@ function getDaysOfWeek(weekKey: string): Date[] {
   })
 }
 
+function weekKeyOrdinal(weekKey: string): number | null {
+  const match = /^(\d{4})-W(\d{2})$/.exec(weekKey)
+  if (!match) return null
+  const year = Number.parseInt(match[1], 10)
+  const week = Number.parseInt(match[2], 10)
+  if (!Number.isFinite(year) || !Number.isFinite(week)) return null
+  return year * 100 + week
+}
+
+function isFutureWeek(weekKey: string): boolean {
+  const now = new Date()
+  const current = `${getYear(now)}-W${String(getISOWeek(now)).padStart(2, '0')}`
+  const targetOrd = weekKeyOrdinal(weekKey)
+  const currentOrd = weekKeyOrdinal(current)
+  if (targetOrd === null || currentOrd === null) return false
+  return targetOrd > currentOrd
+}
+
 export function WeeklyView({ weekKey }: WeeklyViewProps) {
   const { events, analysis, loading } = useWeekData(weekKey)
+  const [showSwitchTip, setShowSwitchTip] = useState(false)
+  const futureWeek = isFutureWeek(weekKey)
 
   const days = getDaysOfWeek(weekKey)
 
@@ -47,17 +67,37 @@ export function WeeklyView({ weekKey }: WeeklyViewProps) {
               <BreakdownBar breakdown={analysis.breakdown} />
             ) : (
               <div style={styles.noData}>
-                No analysis yet. Sync your calendars and ensure your API key is configured.
+                {futureWeek
+                  ? 'Category breakdown is disabled for future weeks. Analysis will start when this week starts.'
+                  : 'No analysis yet. Sync your calendars and ensure your API key is configured.'}
               </div>
             )}
           </section>
 
           {/* Context strips */}
           <section style={styles.section}>
-            <h3 style={styles.sectionTitle}>
-              Daily Timeline
-              <span style={styles.sectionHint}>&nbsp;·&nbsp;8am – 8pm</span>
-            </h3>
+            <div style={styles.sectionTitleRow}>
+              <h3 style={styles.sectionTitle}>
+                Daily Timeline
+                <span style={styles.sectionHint}>&nbsp;·&nbsp;midnight – midnight</span>
+              </h3>
+              <div style={{ position: 'relative' }}>
+                <span
+                  style={styles.switchLabel}
+                  onMouseEnter={() => setShowSwitchTip(true)}
+                  onMouseLeave={() => setShowSwitchTip(false)}
+                >
+                  ↕
+                </span>
+                {showSwitchTip && (
+                  <div style={styles.switchTooltip}>
+                    Context switches: consecutive events<br />
+                    in different categories with &lt;30 min gap
+                  </div>
+                )}
+              </div>
+            </div>
+
             <div style={styles.strips}>
               {days.map(day => (
                 <ContextStrip
@@ -72,9 +112,9 @@ export function WeeklyView({ weekKey }: WeeklyViewProps) {
           {/* Event count summary */}
           {events.length > 0 && (
             <div style={styles.summary}>
-              {events.length} events this week
+              {events.filter(e => !e.isAllDay).length} timed events this week
               &nbsp;·&nbsp;
-              {Math.round(events.reduce((s, e) => s + e.durationMinutes, 0) / 60 * 10) / 10}h total
+              {Math.round(events.filter(e => !e.isAllDay).reduce((s, e) => s + e.durationMinutes, 0) / 60 * 10) / 10}h total
             </div>
           )}
         </>
@@ -114,6 +154,34 @@ const styles: Record<string, React.CSSProperties> = {
     textTransform: 'none',
     letterSpacing: 0,
     fontSize: 12
+  },
+  sectionTitleRow: {
+    display: 'flex',
+    alignItems: 'baseline',
+    justifyContent: 'space-between'
+  },
+  switchLabel: {
+    fontSize: 11,
+    color: 'var(--color-text-secondary)',
+    cursor: 'default',
+    flexShrink: 0,
+    userSelect: 'none'
+  },
+  switchTooltip: {
+    position: 'absolute',
+    right: 0,
+    bottom: '100%',
+    marginBottom: 6,
+    background: '#1e1e1e',
+    border: '1px solid var(--color-border)',
+    borderRadius: 6,
+    padding: '6px 10px',
+    fontSize: 11,
+    color: 'var(--color-text-secondary)',
+    whiteSpace: 'nowrap',
+    zIndex: 100,
+    pointerEvents: 'none',
+    lineHeight: 1.5
   },
   strips: {
     display: 'flex',

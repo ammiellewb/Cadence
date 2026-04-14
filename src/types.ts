@@ -6,6 +6,7 @@ export interface CalEvent {
   start: Date
   end: Date
   durationMinutes: number
+  isAllDay: boolean
   category?: string
   source: 'eventkit' | 'ics'
 }
@@ -34,6 +35,12 @@ export interface WeeklyAnalysis {
   themes: ThematicDay[]
   insights: InsightCard[]
   generatedAt: number
+}
+
+export interface WeeklyIntentions {
+  weekKey: string
+  intentions: string[]   // max 3, non-empty strings only
+  updatedAt: number
 }
 
 export type SyncStatus =

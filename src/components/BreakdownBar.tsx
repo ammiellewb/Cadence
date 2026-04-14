@@ -1,25 +1,12 @@
 import React from 'react'
-
-const CATEGORY_COLORS: Record<string, string> = {
-  Work:     '#4A90D9',
-  Research: '#7B68EE',
-  Personal: '#52C41A',
-  Classes:  '#FA8C16',
-  Social:   '#F759AB',
-  Admin:    '#69C0FF',
-  Health:   '#73D13D',
-  Other:    '#8C8C8C'
-}
-
-function getCategoryColor(category: string): string {
-  return CATEGORY_COLORS[category] ?? '#8C8C8C'
-}
+import { useCategories } from '../CategoriesContext'
 
 interface BreakdownBarProps {
   breakdown: Record<string, number>  // category -> percentage
 }
 
 export function BreakdownBar({ breakdown }: BreakdownBarProps) {
+  const { getColor } = useCategories()
   const entries = Object.entries(breakdown).sort((a, b) => b[1] - a[1])
 
   if (entries.length === 0) {
@@ -37,7 +24,7 @@ export function BreakdownBar({ breakdown }: BreakdownBarProps) {
             key={category}
             style={{
               width: `${pct}%`,
-              background: getCategoryColor(category),
+              background: getColor(category),
               height: '100%',
               transition: 'width 0.4s ease',
               position: 'relative'
@@ -54,7 +41,7 @@ export function BreakdownBar({ breakdown }: BreakdownBarProps) {
             <span
               style={{
                 ...styles.legendDot,
-                background: getCategoryColor(category)
+                background: getColor(category)
               }}
             />
             <span style={styles.legendLabel}>{category}</span>

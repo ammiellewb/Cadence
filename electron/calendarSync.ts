@@ -43,6 +43,7 @@ function spawnHelper(binaryPath: string): Promise<CalEvent[]> {
             start,
             end,
             durationMinutes: durationMinutes > 0 ? durationMinutes : 0,
+            isAllDay: item.isAllDay === true,
             source: 'eventkit' as const
           }
         })

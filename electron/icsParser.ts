@@ -36,6 +36,9 @@ export function parseIcsFile(filePath: string): CalEvent[] {
 
       if (!dtstart) continue
 
+      // dtstart.isDate is true for DATE values (all-day), false for DATE-TIME
+      const isAllDay: boolean = dtstart.isDate === true
+
       const start = dtstart.toJSDate()
       const end = dtend ? dtend.toJSDate() : new Date(start.getTime() + 60 * 60 * 1000)
 
@@ -49,6 +52,7 @@ export function parseIcsFile(filePath: string): CalEvent[] {
         start,
         end,
         durationMinutes: durationMinutes > 0 ? durationMinutes : 0,
+        isAllDay,
         source: 'ics'
       })
     } catch (err) {

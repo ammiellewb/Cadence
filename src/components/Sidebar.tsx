@@ -3,8 +3,8 @@ import { getISOWeek, getYear, addWeeks, subWeeks, startOfISOWeek, endOfISOWeek, 
 import { SyncStatus } from '../types'
 
 interface SidebarProps {
-  currentView: 'weekly' | 'themes' | 'insights'
-  onViewChange: (view: 'weekly' | 'themes' | 'insights') => void
+  currentView: 'weekly' | 'themes' | 'insights' | 'settings'
+  onViewChange: (view: 'weekly' | 'themes' | 'insights' | 'settings') => void
   weekKey: string
   onWeekChange: (weekKey: string) => void
   syncStatus: SyncStatus
@@ -59,8 +59,10 @@ export function Sidebar({
     onWeekChange(dateToWeekKey(new Date()))
   }
 
+  const isCurrentWeek = weekKey === dateToWeekKey(new Date())
+
   const navItems: Array<{ id: 'weekly' | 'themes' | 'insights'; label: string; icon: string }> = [
-    { id: 'weekly', label: 'Weekly View', icon: '▦' },
+    { id: 'weekly', label: 'Weekly Breakdown', icon: '▦' },
     { id: 'themes', label: 'Thematic Days', icon: '◈' },
     { id: 'insights', label: 'Insights', icon: '◎' }
   ]
@@ -88,11 +90,24 @@ export function Sidebar({
 
       {/* Week picker */}
       <div style={styles.weekPicker}>
-        <button style={styles.weekNavBtn} onClick={goToPrevWeek} title="Previous week">‹</button>
-        <button style={styles.weekLabel} onClick={goToCurrentWeek} title="Go to current week">
-          {formatWeekLabel(weekKey)}
+        <div style={styles.weekPickerRow}>
+          <button style={styles.weekNavBtn} onClick={goToPrevWeek} title="Previous week">‹</button>
+          <button style={styles.weekLabel} onClick={goToCurrentWeek} title="Go to current week">
+            {formatWeekLabel(weekKey)}
+          </button>
+          <button style={styles.weekNavBtn} onClick={goToNextWeek} title="Next week">›</button>
+        </div>
+        <button
+          style={{
+            ...styles.todayBtn,
+            ...(isCurrentWeek ? styles.todayBtnDisabled : {})
+          }}
+          onClick={goToCurrentWeek}
+          disabled={isCurrentWeek}
+          title="Return to this week"
+        >
+          Today
         </button>
-        <button style={styles.weekNavBtn} onClick={goToNextWeek} title="Next week">›</button>
       </div>
 
       {/* Nav */}
@@ -114,6 +129,22 @@ export function Sidebar({
 
       {/* Spacer */}
       <div style={{ flex: 1 }} />
+
+      {/* Settings */}
+      <button
+        style={{
+          ...styles.navItem,
+          ...(currentView === 'settings' ? styles.navItemActive : {}),
+          paddingLeft: 20,
+          borderTop: '1px solid var(--color-border)',
+          marginTop: 4,
+          WebkitAppRegion: 'no-drag'
+        } as React.CSSProperties}
+        onClick={() => onViewChange('settings')}
+      >
+        <span style={styles.navIcon}>⚙</span>
+        Settings
+      </button>
 
       {/* Sync button */}
       <div style={styles.syncSection}>
@@ -157,11 +188,17 @@ const styles: Record<string, any> = {
   },
   weekPicker: {
     display: 'flex',
-    alignItems: 'center',
-    gap: 4,
-    padding: '0 12px 16px',
+    flexDirection: 'column',
+    gap: 8,
+    padding: '0 20px 16px',
     borderBottom: '1px solid var(--color-border)',
     WebkitAppRegion: 'no-drag' as any
+  },
+  weekPickerRow: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: 4,
+    width: '100%'
   },
   weekNavBtn: {
     width: 28,
@@ -186,6 +223,22 @@ const styles: Record<string, any> = {
     borderRadius: 4,
     transition: 'background 0.15s'
   },
+  todayBtn: {
+    width: '100%',
+    borderRadius: 6,
+    background: 'var(--color-surface-hover)',
+    color: 'var(--color-text-secondary)',
+    fontSize: 11,
+    fontWeight: 600,
+    letterSpacing: '0.4px',
+    textTransform: 'uppercase',
+    padding: '6px 8px',
+    transition: 'opacity 0.15s'
+  },
+  todayBtnDisabled: {
+    opacity: 0.45,
+    cursor: 'default'
+  },
   nav: {
     padding: '12px 0',
     display: 'flex',
@@ -197,7 +250,7 @@ const styles: Record<string, any> = {
     display: 'flex',
     alignItems: 'center',
     gap: 10,
-    padding: '9px 20px',
+    padding: '12px 20px',
     fontSize: 13,
     color: 'var(--color-text-secondary)',
     borderRadius: 0,
@@ -208,8 +261,7 @@ const styles: Record<string, any> = {
   navItemActive: {
     color: 'var(--color-text)',
     background: 'var(--color-surface-hover)',
-    borderLeft: '2px solid var(--color-accent)',
-    paddingLeft: 18
+    boxShadow: 'inset 2px 0 0 var(--color-accent)'
   },
   navIcon: {
     fontSize: 14,
@@ -220,7 +272,7 @@ const styles: Record<string, any> = {
     display: 'flex',
     alignItems: 'center',
     gap: 8,
-    padding: '12px 16px',
+    padding: '12px 20px',
     borderTop: '1px solid var(--color-border)',
     fontSize: 11,
     color: 'var(--color-text-secondary)',

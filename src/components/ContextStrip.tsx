@@ -1,49 +1,80 @@
 import React from 'react'
 import { CalEvent } from '../types'
-
-const CATEGORY_COLORS: Record<string, string> = {
-  Work:     '#4A90D9',
-  Research: '#7B68EE',
-  Personal: '#52C41A',
-  Classes:  '#FA8C16',
-  Social:   '#F759AB',
-  Admin:    '#69C0FF',
-  Health:   '#73D13D',
-  Other:    '#8C8C8C'
-}
-
-function getCategoryColor(category?: string): string {
-  return CATEGORY_COLORS[category ?? 'Other'] ?? '#8C8C8C'
-}
+import { useCategories } from '../CategoriesContext'
 
 interface ContextStripProps {
   date: Date
   events: CalEvent[]
 }
 
-export function ContextStrip({ date, events }: ContextStripProps) {
+function isTimedTimelineEvent(event: CalEvent): boolean {
+  if (event.isAllDay) return false
+  if (event.durationMinutes >= 1440) return false
+
+  const sameDay =
+    event.start.getFullYear() === event.end.getFullYear() &&
+    event.start.getMonth() === event.end.getMonth() &&
+    event.start.getDate() === event.end.getDate()
+
+  return sameDay
+}
+
+interface LanedEvent {
+  event: CalEvent
+  lane: number
+  originalIndex: number  // index in sorted dayEvents, for switch detection
+}
+
+// Greedy lane assignment: each event goes into the first lane whose last
+// event has already ended. Back-to-back events (end == start) don't collide.
+function assignLanes(events: CalEvent[]): { lanes: LanedEvent[]; numLanes: number } {
+  const laneEnds: number[] = []  // ms end time of the last event in each lane
+  const lanes: LanedEvent[] = []
+
+  for (let i = 0; i < events.length; i++) {
+    const event = events[i]
+    const startMs = event.start.getTime()
+
+    let lane = laneEnds.findIndex(endMs => endMs <= startMs)
+    if (lane === -1) {
+      lane = laneEnds.length
+      laneEnds.push(event.end.getTime())
+    } else {
+      laneEnds[lane] = event.end.getTime()
+    }
+
+    lanes.push({ event, lane, originalIndex: i })
+  }
+
+  return { lanes, numLanes: laneEnds.length }
+}
+
+export function ContextStrip({ date, events }: Readonly<ContextStripProps>) {
+  const { getColor } = useCategories()
   const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
   const dayName = DAY_NAMES[date.getDay()]
   const dayNum = date.getDate()
 
-  // Working hours: 8am to 8pm = 720 minutes total
-  const DAY_START_HOUR = 8
-  const DAY_END_HOUR = 20
-  const TOTAL_MINUTES = (DAY_END_HOUR - DAY_START_HOUR) * 60
+  const DAY_START_HOUR = 0
+  const DAY_END_HOUR = 24
 
-  // Filter events for this date, sorted by start time
+  const INNER_TOP    = 3   // px from top of bar to inner area
+  const INNER_HEIGHT = 32  // px of inner area (bar is 36px total)
+  const LANE_GAP     = 1   // px gap between lanes
+
   const dayEvents = events
     .filter(e => {
+      if (!isTimedTimelineEvent(e)) return false
       const d = e.start
       return (
         d.getFullYear() === date.getFullYear() &&
-        d.getMonth() === date.getMonth() &&
-        d.getDate() === date.getDate()
+        d.getMonth()    === date.getMonth() &&
+        d.getDate()     === date.getDate()
       )
     })
     .sort((a, b) => a.start.getTime() - b.start.getTime())
 
-  // Detect context switches: consecutive events with different categories < 30 min gap
+  // Detect context switches on sequential (non-overlapping or near-adjacent) events
   const switchIndices = new Set<number>()
   for (let i = 0; i < dayEvents.length - 1; i++) {
     const curr = dayEvents[i]
@@ -55,11 +86,16 @@ export function ContextStrip({ date, events }: ContextStripProps) {
     }
   }
 
-  // Convert event time to percentage of visible day
-  function toPercent(date: Date): number {
-    const hours = date.getHours() + date.getMinutes() / 60
-    const clampedHours = Math.max(DAY_START_HOUR, Math.min(DAY_END_HOUR, hours))
-    return ((clampedHours - DAY_START_HOUR) / (DAY_END_HOUR - DAY_START_HOUR)) * 100
+  const { lanes: lanedEvents, numLanes } = assignLanes(dayEvents)
+
+  // Per-lane height, accounting for 1px gaps between lanes
+  const totalGap  = Math.max(0, numLanes - 1) * LANE_GAP
+  const laneHeight = (INNER_HEIGHT - totalGap) / numLanes
+
+  function toPercent(d: Date): number {
+    const hours = d.getHours() + d.getMinutes() / 60
+    const clamped = Math.max(DAY_START_HOUR, Math.min(DAY_END_HOUR, hours))
+    return ((clamped - DAY_START_HOUR) / (DAY_END_HOUR - DAY_START_HOUR)) * 100
   }
 
   return (
@@ -70,54 +106,54 @@ export function ContextStrip({ date, events }: ContextStripProps) {
         <span style={styles.dayNum}>{dayNum}</span>
       </div>
 
-      {/* Timeline */}
+      {/* Timeline — fixed height always */}
       <div style={styles.timeline}>
-        {/* Hour ticks */}
-        {[8, 10, 12, 14, 16, 18, 20].map(hour => {
+        {/* Hour ticks every 4 hours */}
+        {[0, 4, 8, 12, 16, 20].map(hour => {
           const pct = ((hour - DAY_START_HOUR) / (DAY_END_HOUR - DAY_START_HOUR)) * 100
-          return (
-            <div
-              key={hour}
-              style={{ ...styles.tick, left: `${pct}%` }}
-            />
-          )
+          return <div key={hour} style={{ ...styles.tick, left: `${pct}%` }} />
         })}
 
-        {/* Event blocks */}
-        {dayEvents.map((event, i) => {
-          const startPct = toPercent(event.start)
-          const endPct = toPercent(event.end)
-          const widthPct = Math.max(endPct - startPct, 0.5) // minimum 0.5% width
+        {/* Event blocks — proportionally sliced by lane */}
+        {lanedEvents.map(({ event, lane, originalIndex }) => {
+          const startPct  = toPercent(event.start)
+          const endPct    = toPercent(event.end)
+          const widthPct  = Math.max(endPct - startPct, 0.5)
+          const topPx     = INNER_TOP + lane * (laneHeight + LANE_GAP)
 
           return (
             <div
               key={event.id}
               style={{
-                ...styles.eventBlock,
-                left: `${startPct}%`,
-                width: `${widthPct}%`,
-                background: getCategoryColor(event.category)
+                position: 'absolute',
+                left:     `${startPct}%`,
+                width:    `${widthPct}%`,
+                top:      topPx,
+                height:   laneHeight,
+                background:   getColor(event.category),
+                borderRadius: laneHeight >= 8 ? 3 : 1,
+                minWidth:     3,
+                cursor:       'default',
+                transition:   'opacity 0.15s'
               }}
-              title={`${event.title}\n${event.category ?? 'Uncategorized'}\n${event.durationMinutes}min`}
+              title={`${event.title}\n${event.category ?? 'Uncategorized'}\n${event.durationMinutes}min${numLanes > 1 ? `\n(lane ${lane + 1} of ${numLanes})` : ''}`}
             >
-              {/* Switch indicator */}
-              {switchIndices.has(i) && (
-                <div style={styles.switchIndicator} title="Context switch" />
+              {/* Context switch dot — only when event is tall enough to show it */}
+              {switchIndices.has(originalIndex) && laneHeight >= 8 && (
+                <div style={styles.switchIndicator} />
               )}
             </div>
           )
         })}
       </div>
 
-      {/* Event count */}
+      {/* Event count + switch count */}
       <div style={styles.count}>
         {dayEvents.length > 0 ? (
           <>
             <span style={styles.countNum}>{dayEvents.length}</span>
             {switchIndices.size > 0 && (
-              <span style={styles.switchCount} title={`${switchIndices.size} context switch(es)`}>
-                {switchIndices.size}↕
-              </span>
+              <span style={styles.switchCount}>{switchIndices.size}↕</span>
             )}
           </>
         ) : (
@@ -155,7 +191,7 @@ const styles: Record<string, React.CSSProperties> = {
   },
   timeline: {
     flex: 1,
-    height: 28,
+    height: 36,
     background: 'var(--color-border)',
     borderRadius: 4,
     position: 'relative',
@@ -168,15 +204,6 @@ const styles: Record<string, React.CSSProperties> = {
     width: 1,
     background: 'rgba(255,255,255,0.06)',
     pointerEvents: 'none'
-  },
-  eventBlock: {
-    position: 'absolute',
-    top: 3,
-    height: 22,
-    borderRadius: 3,
-    minWidth: 3,
-    cursor: 'default',
-    transition: 'opacity 0.15s'
   },
   switchIndicator: {
     position: 'absolute',

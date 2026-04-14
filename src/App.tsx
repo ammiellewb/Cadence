@@ -4,9 +4,11 @@ import { Sidebar } from './components/Sidebar'
 import { WeeklyView } from './views/WeeklyView'
 import { ThematicDays } from './views/ThematicDays'
 import { Insights } from './views/Insights'
+import { Settings } from './views/Settings'
+import { CategoriesProvider } from './CategoriesContext'
 import { useSync } from './hooks/useSync'
 
-type View = 'weekly' | 'themes' | 'insights'
+type View = 'weekly' | 'themes' | 'insights' | 'settings'
 
 function getCurrentWeekKey(): string {
   const now = new Date()
@@ -28,10 +30,13 @@ export default function App() {
         return <ThematicDays weekKey={weekKey} />
       case 'insights':
         return <Insights weekKey={weekKey} />
+      case 'settings':
+        return <Settings />
     }
   }
 
   return (
+    <CategoriesProvider>
     <div style={styles.app}>
       <Sidebar
         currentView={currentView}
@@ -45,6 +50,7 @@ export default function App() {
         {renderView()}
       </main>
     </div>
+    </CategoriesProvider>
   )
 }
 
