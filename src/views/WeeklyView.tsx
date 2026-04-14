@@ -1,0 +1,136 @@
+import React from 'react'
+import { addWeeks, startOfISOWeek } from 'date-fns'
+import { useWeekData } from '../hooks/useWeekData'
+import { BreakdownBar } from '../components/BreakdownBar'
+import { ContextStrip } from '../components/ContextStrip'
+
+interface WeeklyViewProps {
+  weekKey: string
+}
+
+function weekKeyToDate(weekKey: string): Date {
+  const match = weekKey.match(/^(\d{4})-W(\d{2})$/)
+  if (!match) return new Date()
+  const year = parseInt(match[1], 10)
+  const week = parseInt(match[2], 10)
+  const jan4 = new Date(year, 0, 4)
+  const startOfWeek1 = startOfISOWeek(jan4)
+  return addWeeks(startOfWeek1, week - 1)
+}
+
+function getDaysOfWeek(weekKey: string): Date[] {
+  const monday = startOfISOWeek(weekKeyToDate(weekKey))
+  return Array.from({ length: 7 }, (_, i) => {
+    const d = new Date(monday)
+    d.setDate(monday.getDate() + i)
+    return d
+  })
+}
+
+export function WeeklyView({ weekKey }: WeeklyViewProps) {
+  const { events, analysis, loading } = useWeekData(weekKey)
+
+  const days = getDaysOfWeek(weekKey)
+
+  return (
+    <div style={styles.container}>
+      <h2 style={styles.heading}>Weekly Breakdown</h2>
+
+      {loading ? (
+        <div style={styles.loading}>Loading…</div>
+      ) : (
+        <>
+          {/* Category breakdown bar */}
+          <section style={styles.section}>
+            <h3 style={styles.sectionTitle}>Time by Category</h3>
+            {analysis ? (
+              <BreakdownBar breakdown={analysis.breakdown} />
+            ) : (
+              <div style={styles.noData}>
+                No analysis yet. Sync your calendars and ensure your API key is configured.
+              </div>
+            )}
+          </section>
+
+          {/* Context strips */}
+          <section style={styles.section}>
+            <h3 style={styles.sectionTitle}>
+              Daily Timeline
+              <span style={styles.sectionHint}>&nbsp;·&nbsp;8am – 8pm</span>
+            </h3>
+            <div style={styles.strips}>
+              {days.map(day => (
+                <ContextStrip
+                  key={day.toISOString()}
+                  date={day}
+                  events={events}
+                />
+              ))}
+            </div>
+          </section>
+
+          {/* Event count summary */}
+          {events.length > 0 && (
+            <div style={styles.summary}>
+              {events.length} events this week
+              &nbsp;·&nbsp;
+              {Math.round(events.reduce((s, e) => s + e.durationMinutes, 0) / 60 * 10) / 10}h total
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  )
+}
+
+const styles: Record<string, React.CSSProperties> = {
+  container: {
+    padding: '32px 36px',
+    display: 'flex',
+    flexDirection: 'column',
+    gap: 32,
+    overflowY: 'auto',
+    height: '100%'
+  },
+  heading: {
+    fontSize: 22,
+    fontWeight: 700,
+    color: 'var(--color-text)'
+  },
+  section: {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: 14
+  },
+  sectionTitle: {
+    fontSize: 13,
+    fontWeight: 600,
+    color: 'var(--color-text-secondary)',
+    textTransform: 'uppercase',
+    letterSpacing: '0.7px'
+  },
+  sectionHint: {
+    fontWeight: 400,
+    textTransform: 'none',
+    letterSpacing: 0,
+    fontSize: 12
+  },
+  strips: {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: 4
+  },
+  loading: {
+    color: 'var(--color-text-secondary)',
+    fontSize: 14
+  },
+  noData: {
+    color: 'var(--color-text-secondary)',
+    fontSize: 13,
+    fontStyle: 'italic'
+  },
+  summary: {
+    fontSize: 12,
+    color: 'var(--color-text-secondary)'
+  }
+}

@@ -1,0 +1,15 @@
+appId: com.cadence.app
+productName: Cadence
+directories:
+  output: dist-app
+extraResources:
+  - from: resources/cadence-helper
+    to: cadence-helper
+    filter:
+      - "**/*"
+files:
+  - dist/**
+  - dist-electron/**
+mac:
+  target: dmg
+  category: public.app-category.productivity
