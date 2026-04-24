@@ -12,6 +12,7 @@ interface CadenceBridge {
   getWeekEvents: (weekKey: string) => Promise<any[]>
   getWeekAnalysis: (weekKey: string) => Promise<any | null>
   getHistoricalBreakdowns: (count: number) => Promise<any[]>
+  getAllHistoricalBreakdowns: () => Promise<any[]>
   getIntentions: (weekKey: string) => Promise<{ intentions: string[]; updatedAt: number } | null>
   saveIntentions: (weekKey: string, intentions: string[]) => Promise<{ success: boolean }>
   getApiKey: () => Promise<{ configured: boolean; masked: string }>
@@ -34,6 +35,7 @@ const stub: CadenceBridge = {
   getWeekEvents: async () => [],
   getWeekAnalysis: async () => null,
   getHistoricalBreakdowns: async () => [],
+  getAllHistoricalBreakdowns: async () => [],
   getIntentions: async () => null,
   saveIntentions: async () => ({ success: false }),
   getApiKey: async () => ({ configured: false, masked: '' }),

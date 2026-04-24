@@ -4,6 +4,7 @@ contextBridge.exposeInMainWorld('cadence', {
   getWeekEvents:          (weekKey: string) => ipcRenderer.invoke('get-week-events', weekKey),
   getWeekAnalysis:        (weekKey: string) => ipcRenderer.invoke('get-week-analysis', weekKey),
   getHistoricalBreakdowns:(count: number)   => ipcRenderer.invoke('get-historical-breakdowns', count),
+  getAllHistoricalBreakdowns: ()            => ipcRenderer.invoke('get-all-historical-breakdowns'),
   getIntentions:          (weekKey: string) => ipcRenderer.invoke('get-intentions', weekKey),
   saveIntentions:         (weekKey: string, intentions: string[]) => ipcRenderer.invoke('save-intentions', weekKey, intentions),
   getApiKey:              () => ipcRenderer.invoke('get-api-key'),

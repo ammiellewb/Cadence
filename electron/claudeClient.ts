@@ -11,6 +11,113 @@ const BATCH_SIZE = 50
 
 const INSIGHT_TYPES = new Set<InsightCard['type']>(['pattern', 'recommendation', 'flag'])
 
+function isValidDayOfWeek(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 6
+}
+
+function clampScore(value: number): number {
+  if (!Number.isFinite(value)) return 0
+  if (value < 0) return 0
+  if (value > 100) return 100
+  return Math.round(value)
+}
+
+function toThematicDay(item: unknown): ThematicDay | null {
+  if (!item || typeof item !== 'object') return null
+
+  const candidate = item as Record<string, unknown>
+  const dayOfWeek = candidate.dayOfWeek
+  const theme = typeof candidate.theme === 'string' ? candidate.theme.trim() : ''
+  const fitScoreRaw = typeof candidate.fitScore === 'number' ? candidate.fitScore : Number.NaN
+  const highSwitching = typeof candidate.highSwitching === 'boolean' ? candidate.highSwitching : false
+
+  if (!isValidDayOfWeek(dayOfWeek) || !theme) return null
+
+  return {
+    dayOfWeek,
+    theme,
+    fitScore: clampScore(fitScoreRaw),
+    highSwitching
+  }
+}
+
+function countSwitches(events: CalEvent[]): number {
+  let switches = 0
+  for (let i = 1; i < events.length; i++) {
+    const prev = events[i - 1]
+    const curr = events[i]
+    const prevCat = prev.category || 'Other'
+    const currCat = curr.category || 'Other'
+    const gapMinutes = (curr.start.getTime() - prev.end.getTime()) / 60000
+    if (prevCat !== currCat && gapMinutes >= 0 && gapMinutes < 30) switches += 1
+  }
+  return switches
+}
+
+function getDominantCategory(byCategory: Map<string, number>): { category: string; minutes: number } {
+  let category = 'Other'
+  let minutes = 0
+  for (const [cat, mins] of byCategory.entries()) {
+    if (mins > minutes) {
+      category = cat
+      minutes = mins
+    }
+  }
+  return { category, minutes }
+}
+
+function summarizeDay(events: CalEvent[]): { theme: string; fitScore: number; highSwitching: boolean } | null {
+  if (events.length === 0) return null
+
+  const sorted = [...events].sort((a, b) => a.start.getTime() - b.start.getTime())
+  const byCategory = new Map<string, number>()
+  let totalMinutes = 0
+
+  for (const event of sorted) {
+    const minutes = Math.max(0, event.durationMinutes)
+    totalMinutes += minutes
+    const cat = event.category || 'Other'
+    byCategory.set(cat, (byCategory.get(cat) ?? 0) + minutes)
+  }
+
+  if (totalMinutes <= 0 || byCategory.size === 0) return null
+
+  const dominant = getDominantCategory(byCategory)
+  return {
+    theme: dominant.category,
+    fitScore: clampScore((dominant.minutes / totalMinutes) * 100),
+    highSwitching: countSwitches(sorted) >= 2
+  }
+}
+
+function localFallbackThematicDays(currentWeek: CalEvent[]): ThematicDay[] {
+  if (currentWeek.length === 0) return []
+
+  const byDay = new Map<number, CalEvent[]>()
+  for (const e of currentWeek) {
+    const dow = e.start.getDay()
+    const list = byDay.get(dow)
+    if (list) list.push(e)
+    else byDay.set(dow, [e])
+  }
+
+  const themes: ThematicDay[] = []
+
+  for (const [dayOfWeek, events] of byDay.entries()) {
+    const summary = summarizeDay(events)
+    if (!summary) continue
+
+    themes.push({
+      dayOfWeek,
+      theme: summary.theme,
+      fitScore: summary.fitScore,
+      highSwitching: summary.highSwitching
+    })
+  }
+
+  return themes.sort((a, b) => a.dayOfWeek - b.dayOfWeek)
+}
+
 function toInsightCard(item: unknown): InsightCard | null {
   if (!item || typeof item !== 'object') return null
 
@@ -154,11 +261,16 @@ Example: [{"dayOfWeek": 1, "theme": "Deep Work", "fitScore": 82, "highSwitching"
 
   try {
     const parsed = JSON.parse(text)
-    if (Array.isArray(parsed)) return parsed as ThematicDay[]
-    return []
+    if (Array.isArray(parsed)) {
+      const cleaned = parsed
+        .map(toThematicDay)
+        .filter((day): day is ThematicDay => day !== null)
+      if (cleaned.length > 0) return cleaned
+    }
+    return localFallbackThematicDays(currentWeek)
   } catch {
     console.error('[claudeClient] Failed to parse thematic days response:', text)
-    return []
+    return localFallbackThematicDays(currentWeek)
   }
 }
 

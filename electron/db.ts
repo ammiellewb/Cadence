@@ -288,6 +288,44 @@ export function getRecentWeeklyBreakdowns(
   }))
 }
 
+// Compute ALL historical breakdowns from events (no pre-computation needed).
+// Used for full 10-year trend visualization. Fast — just aggregation + percentile math.
+export function getAllHistoricalBreakdowns(db: Database.Database): WeeklyBreakdown[] {
+  const rows = db.prepare(`
+    SELECT
+      week_key,
+      category,
+      SUM(CASE WHEN is_all_day = 0 AND duration_minutes < 1440 THEN duration_minutes ELSE 0 END) as minutes
+    FROM events
+    WHERE week_key IS NOT NULL AND category IS NOT NULL
+    GROUP BY week_key, category
+    ORDER BY week_key ASC
+  `).all() as any[]
+
+  // Aggregate by week, then normalize to percentages
+  const byWeek = new Map<string, Record<string, number>>()
+  for (const row of rows) {
+    const week = row.week_key
+    if (!byWeek.has(week)) byWeek.set(week, {})
+    const breakdown = byWeek.get(week)!
+    breakdown[row.category] = (row.minutes ?? 0) as number
+  }
+
+  const result: WeeklyBreakdown[] = []
+  for (const [week, catMinutes] of byWeek.entries()) {
+    const total = Object.values(catMinutes).reduce((s, m) => s + (m || 0), 0)
+    const normalized: Record<string, number> = {}
+    if (total > 0) {
+      for (const [cat, mins] of Object.entries(catMinutes)) {
+        normalized[cat] = Math.round(((mins as number) / total) * 1000) / 10  // 1 decimal
+      }
+    }
+    result.push({ weekKey: week, breakdown: normalized })
+  }
+
+  return result
+}
+
 export function getUncategorizedEvents(db: Database.Database): CalEvent[] {
   const rows = db.prepare(`
     SELECT * FROM events WHERE category IS NULL ORDER BY start_ts ASC

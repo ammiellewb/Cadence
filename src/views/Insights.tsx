@@ -12,12 +12,13 @@ interface InsightsProps {
 // ─── Range filter ─────────────────────────────────────────────────────────────
 
 const RANGE_OPTIONS = [
-  { label: '4W',  weeks: 4   },
-  { label: '8W',  weeks: 8   },
-  { label: '3M',  weeks: 13  },
-  { label: '4M',  weeks: 17  },
-  { label: '6M',  weeks: 26  },
-  { label: 'All', weeks: null },
+  { label: '4W',  weeks: 4,    useAll: false },
+  { label: '8W',  weeks: 8,    useAll: false },
+  { label: '3M',  weeks: 13,   useAll: false },
+  { label: '4M',  weeks: 17,   useAll: false },
+  { label: '6M',  weeks: 26,   useAll: false },
+  { label: 'All', weeks: 104,  useAll: false },
+  { label: '10Y', weeks: null, useAll: true  },
 ] as const
 
 type RangeLabel = typeof RANGE_OPTIONS[number]['label']
@@ -108,9 +109,10 @@ export function Insights({ weekKey }: Readonly<InsightsProps>) {
   const [selectedRange, setSelectedRange] = useState<RangeLabel>(loadSavedRange)
   const insights = analysis?.insights ?? []
 
-  // Fetch enough history to cover any range (2 years)
+  // Fetch all historical breakdowns (up to 10 years)
+  // Computation is fast — just SQL aggregation
   useEffect(() => {
-    getBridge().getHistoricalBreakdowns(104).then(setBreakdowns)
+    getBridge().getAllHistoricalBreakdowns().then(setBreakdowns)
   }, [])
 
   function handleRangeChange(label: RangeLabel) {
@@ -132,7 +134,8 @@ export function Insights({ weekKey }: Readonly<InsightsProps>) {
 
   const filteredBreakdowns = useMemo(() => {
     const range = RANGE_OPTIONS.find(r => r.label === selectedRange)
-    if (!range?.weeks) return breakdowns
+    if (!range || range.useAll) return breakdowns  // "10Y" — show all available
+    if (!range.weeks) return breakdowns            // safety fallback
     return breakdowns.slice(-range.weeks)
   }, [breakdowns, selectedRange])
 

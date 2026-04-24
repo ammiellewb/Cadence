@@ -9,6 +9,7 @@ import {
   saveWeekAnalysis,
   upsertEvents,
   getRecentWeeklyBreakdowns,
+  getAllHistoricalBreakdowns,
   getUncategorizedEvents,
   normalizeTitle,
   getCachedCategory,
@@ -521,6 +522,18 @@ function registerIpcHandlers(): void {
         .reverse()
     } catch (err) {
       console.error('[main] get-historical-breakdowns error:', err)
+      return []
+    }
+  })
+
+  ipcMain.handle('get-all-historical-breakdowns', () => {
+    try {
+      // Compute breakdowns from ALL events (10-year history)
+      // No pre-computation needed — just aggregation
+      return getAllHistoricalBreakdowns(db)
+        .filter(wb => !isFutureWeek(wb.weekKey))
+    } catch (err) {
+      console.error('[main] get-all-historical-breakdowns error:', err)
       return []
     }
   })
