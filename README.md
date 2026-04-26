@@ -80,4 +80,4 @@ npm run typecheck
 
 Cadence keeps calendar data local. API calls are used only for categorization and analysis steps that cannot be resolved locally.
 
-The layered categorization design is meant to reduce repeat API calls over time by caching user-specific event patterns. I have not measured a stable percentage reduction, so I avoid claiming one in the README.
+The layered categorization design is meant to reduce repeat API calls over time by caching user-specific event patterns. 
