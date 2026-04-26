@@ -2,6 +2,8 @@
 
 Cadence is a local macOS calendar app I built because I’ve been timeboxing for 5+ years and wanted a better way to look at my schedule historically. I wanted to answer a few basic questions more clearly: where am I spending most of my time, what patterns show up week by week, and how can I plan my days more efficiently and live a little more intentionally.
 
+[![Cadence demo](https://img.youtube.com/vi/XtC_42vhqzY/hqdefault.jpg)](https://www.youtube.com/watch?v=XtC_42vhqzY)
+
 ## Features
 
 - Syncs macOS Calendar through a Swift EventKit helper.
