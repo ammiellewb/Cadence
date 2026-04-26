@@ -48,3 +48,30 @@ export type SyncStatus =
   | { status: 'syncing'; source: string }
   | { status: 'done'; eventsImported: number }
   | { status: 'error'; message: string }
+
+export interface TraceStep {
+  type: 'tool_call' | 'tool_result' | 'text'
+  toolName?: string
+  summary: string
+  status: 'running' | 'done' | 'error'
+  timestamp: number
+  stepNumber: number
+}
+
+export interface WeekPlanProposal {
+  event_id: string
+  action: 'move' | 'consolidate' | 'protect' | 'flag'
+  rationale: string
+  new_time?: string
+}
+
+export interface Proposal {
+  proposal_id: string
+  event_id: string
+  event_title?: string
+  action: 'move' | 'consolidate' | 'protect' | 'flag'
+  rationale: string
+  new_time?: string
+  status: 'pending' | 'approved' | 'rejected'
+  created_at: number
+}

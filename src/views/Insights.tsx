@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react'
-import { getISOWeek, getYear } from 'date-fns'
+import { getISOWeek, getISOWeekYear } from 'date-fns'
 import { useWeekData } from '../hooks/useWeekData'
 import { InsightCard, WeeklyBreakdown } from '../types'
 import { getBridge } from '../bridge'
@@ -18,7 +18,7 @@ const RANGE_OPTIONS = [
   { label: '4M',  weeks: 17,   useAll: false },
   { label: '6M',  weeks: 26,   useAll: false },
   { label: 'All', weeks: 104,  useAll: false },
-  { label: '10Y', weeks: null, useAll: true  },
+  { label: '5Y', weeks: null, useAll: true  },
 ] as const
 
 type RangeLabel = typeof RANGE_OPTIONS[number]['label']
@@ -68,7 +68,7 @@ function weekKeyOrdinal(weekKey: string): number | null {
 
 function currentWeekKey(): string {
   const now = new Date()
-  return `${getYear(now)}-W${String(getISOWeek(now)).padStart(2, '0')}`
+  return `${getISOWeekYear(now)}-W${String(getISOWeek(now)).padStart(2, '0')}`
 }
 
 function isFutureWeek(weekKey: string): boolean {
@@ -134,7 +134,7 @@ export function Insights({ weekKey }: Readonly<InsightsProps>) {
 
   const filteredBreakdowns = useMemo(() => {
     const range = RANGE_OPTIONS.find(r => r.label === selectedRange)
-    if (!range || range.useAll) return breakdowns  // "10Y" — show all available
+    if (!range || range.useAll) return breakdowns  // "5Y" — show all available
     if (!range.weeks) return breakdowns            // safety fallback
     return breakdowns.slice(-range.weeks)
   }, [breakdowns, selectedRange])
@@ -161,7 +161,7 @@ export function Insights({ weekKey }: Readonly<InsightsProps>) {
         <p style={styles.emptyBody}>
           {futureWeek
             ? 'Insights are generated only for past and current weeks.'
-            : 'Insights are generated after events are synced and categorized. Make sure your Anthropic API key is configured and trigger a sync.'}
+            : 'Insights are generated after events are synced and categorized. Make sure your OpenAI API key is configured and trigger a sync.'}
         </p>
       </div>
     )

@@ -1,19 +1,20 @@
 import React, { useState } from 'react'
-import { getISOWeek, getYear } from 'date-fns'
+import { getISOWeek, getISOWeekYear } from 'date-fns'
 import { Sidebar } from './components/Sidebar'
 import { WeeklyView } from './views/WeeklyView'
 import { ThematicDays } from './views/ThematicDays'
 import { Insights } from './views/Insights'
 import { Settings } from './views/Settings'
+import { AgentTrace } from './views/AgentTrace'
 import { CategoriesProvider } from './CategoriesContext'
 import { useSync } from './hooks/useSync'
 
-type View = 'weekly' | 'themes' | 'insights' | 'settings'
+type View = 'weekly' | 'themes' | 'insights' | 'agent' | 'settings'
 
 function getCurrentWeekKey(): string {
   const now = new Date()
   const week = getISOWeek(now)
-  const year = getYear(now)
+  const year = getISOWeekYear(now)
   return `${year}-W${String(week).padStart(2, '0')}`
 }
 
@@ -30,6 +31,8 @@ export default function App() {
         return <ThematicDays weekKey={weekKey} />
       case 'insights':
         return <Insights weekKey={weekKey} />
+      case 'agent':
+        return <AgentTrace weekKey={weekKey} />
       case 'settings':
         return <Settings />
     }

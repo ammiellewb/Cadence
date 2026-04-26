@@ -1,7 +1,7 @@
 import { app, BrowserWindow, ipcMain, shell } from 'electron'
 import path from 'path'
 import fs from 'fs'
-import { getISOWeek, getYear } from 'date-fns'
+import { getISOWeek, getISOWeekYear } from 'date-fns'
 import {
   initDb,
   getWeekEvents,
@@ -24,14 +24,19 @@ import {
   addCategory,
   updateCategoryName,
   updateCategoryColor,
-  deleteCategory
+  deleteCategory,
+  getPendingProposals,
+  updateProposalStatus,
 } from './db'
 import { syncCalendars } from './calendarSync'
 import { parseIcsFile } from './icsParser'
 import { categorizeUniqueTitles, generateThematicDays, generateInsights } from './claudeClient'
 import { buildKeywordModel, classifyLocally } from './localClassifier'
-import { ThematicDay, InsightCard } from '../src/types'
+import { checkOllamaAvailable, classifyWithOllama } from './ollamaClient'
+import { createWeekPlanGraph, graphCheckpointer, Command } from '../agent/langraph/graph'
+import { ThematicDay, InsightCard, TraceStep } from '../src/types'
 import Database from 'better-sqlite3'
+import { randomUUID } from 'crypto'
 
 // ─── Config ──────────────────────────────────────────────────────────────────
 
@@ -80,7 +85,7 @@ function loadDotEnv(): void {
 }
 
 function getApiKey(userDataPath: string): string | undefined {
-  return process.env.ANTHROPIC_API_KEY ?? loadConfig(userDataPath).apiKey
+  return process.env.OPENAI_API_KEY ?? process.env.ANTHROPIC_API_KEY ?? loadConfig(userDataPath).apiKey
 }
 
 // ─── Week key helper ──────────────────────────────────────────────────────────
@@ -88,7 +93,7 @@ function getApiKey(userDataPath: string): string | undefined {
 function currentWeekKey(): string {
   const now = new Date()
   const week = getISOWeek(now)
-  const year = getYear(now)
+  const year = getISOWeekYear(now)
   return `${year}-W${String(week).padStart(2, '0')}`
 }
 
@@ -114,16 +119,48 @@ function isFutureWeek(weekKey: string): boolean {
 
 let mainWindow: BrowserWindow | null = null
 let db: Database.Database
+let activeWeekPlanThread: string | null = null
+let lastAiErrorMessage: string | null = null
+
+function describeAiError(err: unknown): string {
+  const message = err instanceof Error ? err.message : String(err)
+  if (/credit balance is too low/i.test(message)) {
+    return 'AI analysis is unavailable because the configured OpenAI API account is out of credits.'
+  }
+  if (/api key/i.test(message)) {
+    return 'AI analysis is unavailable because the OpenAI API key is invalid or missing.'
+  }
+  return `AI analysis failed: ${message}`
+}
+
+function recordAiError(err: unknown): void {
+  lastAiErrorMessage = describeAiError(err)
+}
+
+function clearAiError(): void {
+  lastAiErrorMessage = null
+}
 
 // ─── Categorization pipeline ─────────────────────────────────────────────────
 
+// Coalesce concurrent callers — only one pipeline run at a time.
+let _pipelineInFlight: Promise<void> | null = null
+
 async function runCategorizationPipeline(apiKey: string): Promise<void> {
+  if (_pipelineInFlight) return _pipelineInFlight
+  _pipelineInFlight = _runPipelineImpl(apiKey).finally(() => { _pipelineInFlight = null })
+  return _pipelineInFlight
+}
+
+async function _runPipelineImpl(apiKey: string): Promise<void> {
+  await checkOllamaAvailable()
+
   const uncategorized = getUncategorizedEvents(db)
   if (uncategorized.length === 0) return
 
   const model = buildKeywordModel(db)
-  // normalizedTitle -> event IDs that need Claude (Layer 3)
   const claudeQueue = new Map<string, string[]>()
+  const ollamaQueue = new Map<string, string[]>()
 
   for (const event of uncategorized) {
     const key = normalizeTitle(event.title, event.calendarName)
@@ -144,9 +181,27 @@ async function runCategorizationPipeline(apiKey: string): Promise<void> {
       continue
     }
 
-    // Layer 3: queue for Claude (deduplicated by title)
-    if (!claudeQueue.has(key)) claudeQueue.set(key, [])
-    claudeQueue.get(key)!.push(event.id)
+    // Layer 3+4: queue for Ollama first, then Claude for remaining
+    if (!ollamaQueue.has(key)) ollamaQueue.set(key, [])
+    ollamaQueue.get(key)!.push(event.id)
+  }
+
+  // Run Ollama on the full queue, then keep only misses/low-confidence for Claude
+  if (ollamaQueue.size > 0) {
+    const ollamaTitles = [...ollamaQueue.keys()]
+    const ollamaResults = await classifyWithOllama(ollamaTitles)
+    for (const [normalizedTitle, category] of Object.entries(ollamaResults)) {
+      writeCache(db, normalizedTitle, category, 0.7, 'ollama')
+      for (const id of ollamaQueue.get(normalizedTitle) ?? []) {
+        setEventCategory(db, id, category)
+      }
+      ollamaQueue.delete(normalizedTitle)  // resolved — don't send to Claude
+    }
+    // Remaining entries in ollamaQueue are low-confidence → escalate to Claude
+    for (const [key, ids] of ollamaQueue.entries()) {
+      if (!claudeQueue.has(key)) claudeQueue.set(key, [])
+      claudeQueue.get(key)!.push(...ids)
+    }
   }
 
   if (claudeQueue.size === 0) return
@@ -158,13 +213,15 @@ async function runCategorizationPipeline(apiKey: string): Promise<void> {
 
   try {
     const results = await categorizeUniqueTitles(uniqueTitles, apiKey, categoryNames)
+    clearAiError()
     for (const [normalizedTitle, category] of Object.entries(results)) {
-      writeCache(db, normalizedTitle, category, 0.8, 'claude')
+      writeCache(db, normalizedTitle, category, 0.8, 'openai')
       for (const id of claudeQueue.get(normalizedTitle) ?? []) {
         setEventCategory(db, id, category)
       }
     }
   } catch (err) {
+    recordAiError(err)
     console.error('[main] categorizeUniqueTitles failed:', err)
   }
 }
@@ -218,13 +275,17 @@ async function analyzeWeek(weekKey: string, apiKey: string): Promise<void> {
 
   try {
     themes = await generateThematicDays(recentBreakdowns, timedEvents, apiKey, intentions)
+    clearAiError()
   } catch (err) {
+    recordAiError(err)
     console.error('[main] generateThematicDays failed:', err)
   }
 
   try {
     insights = await generateInsights(recentBreakdowns, timedEvents, apiKey, intentions)
+    clearAiError()
   } catch (err) {
+    recordAiError(err)
     console.error('[main] generateInsights failed:', err)
   }
 
@@ -249,6 +310,7 @@ async function performSync(): Promise<void> {
   send({ status: 'syncing', source: 'eventkit' })
 
   try {
+    clearAiError()
     const resourcesPath = app.isPackaged
       ? process.resourcesPath
       : path.join(app.getAppPath(), 'resources')
@@ -269,6 +331,27 @@ async function performSync(): Promise<void> {
     // Analyze current week
     const weekKey = currentWeekKey()
     await analyzeWeek(weekKey, apiKey)
+
+    // Backfill analysis for recent weeks that have events but no saved analysis
+    const recentWeeks = db.prepare(`
+      SELECT DISTINCT e.week_key FROM events e
+      LEFT JOIN weekly_analysis wa ON wa.week_key = e.week_key
+      WHERE e.week_key IS NOT NULL AND wa.week_key IS NULL
+      ORDER BY e.week_key DESC
+      LIMIT 8
+    `).all() as { week_key: string }[]
+
+    for (const { week_key } of recentWeeks) {
+      if (isFutureWeek(week_key) || week_key === weekKey) continue
+      await analyzeWeek(week_key, apiKey)
+    }
+
+    if (lastAiErrorMessage) {
+      send({ status: 'error', message: lastAiErrorMessage })
+      return
+    }
+
+    send({ status: 'done', eventsImported })
   } catch (err: any) {
     console.error('[main] Sync error:', err)
     send({ status: 'error', message: err?.message ?? String(err) })
@@ -378,6 +461,10 @@ function registerIpcHandlers(): void {
       ? `${key.slice(0, 10)}…${key.slice(-4)}`
       : '(configured)'
     return { configured: true, masked }
+  })
+
+  ipcMain.handle('get-ai-status', () => {
+    return { lastError: lastAiErrorMessage }
   })
 
   ipcMain.handle('save-api-key', (_event, key: string) => {
@@ -555,7 +642,7 @@ function registerIpcHandlers(): void {
 
         const weekKeys = [...new Set(events.map(e => {
           const week = getISOWeek(e.start)
-          const year = getYear(e.start)
+          const year = getISOWeekYear(e.start)
           return `${year}-W${String(week).padStart(2, '0')}`
         }))]
 
@@ -573,6 +660,125 @@ function registerIpcHandlers(): void {
         message: err?.message ?? String(err)
       })
       return { success: false, count: 0 }
+    }
+  })
+
+  // ── Agent ───────────────────────────────────────────────────────────────────
+
+  ipcMain.handle('trigger-week-plan', async (_event, weekKey: string) => {
+    const apiKey = getApiKey(app.getPath('userData'))
+    if (!apiKey) return { success: false, error: 'No API key configured' }
+
+    try {
+      mainWindow?.webContents.send('agent-status', { status: 'running' })
+
+      const threadId = randomUUID()
+      activeWeekPlanThread = threadId
+
+      const graph = createWeekPlanGraph(db, apiKey, (step: TraceStep) => {
+        mainWindow?.webContents.send('agent-step', step)
+      })
+
+      const events = getWeekEvents(db, weekKey)
+      const stream = await graph.stream(
+        { weekKey, events },
+        { configurable: { thread_id: threadId }, streamMode: 'updates' },
+      )
+
+      for await (const chunk of stream) {
+        if ('__interrupt__' in chunk) {
+          const interruptValue = (chunk as any).__interrupt__[0]?.value
+          mainWindow?.webContents.send('agent-interrupted', interruptValue)
+          return { success: true, interrupted: true, threadId }
+        }
+      }
+
+      // Graph completed without reaching human node (shouldn't normally happen)
+      activeWeekPlanThread = null
+      mainWindow?.webContents.send('agent-done', { summary: 'Planning complete.', proposalCount: 0 })
+      return { success: true }
+    } catch (err: any) {
+      activeWeekPlanThread = null
+      recordAiError(err)
+      console.error('[main] trigger-week-plan error:', err)
+      mainWindow?.webContents.send('agent-done', { error: err?.message })
+      return { success: false, error: err?.message ?? String(err) }
+    }
+  })
+
+  ipcMain.handle('resume-week-plan', async (_event, decision: 'approved' | 'rejected', reason?: string) => {
+    if (!activeWeekPlanThread) return { success: false, error: 'No active plan session' }
+
+    const apiKey = getApiKey(app.getPath('userData'))
+    if (!apiKey) return { success: false, error: 'No API key configured' }
+
+    const threadId = activeWeekPlanThread
+
+    try {
+      const graph = createWeekPlanGraph(db, apiKey, (step: TraceStep) => {
+        mainWindow?.webContents.send('agent-step', step)
+      })
+
+      const resumeValue = reason ? { decision, reason } : decision
+      const stream = await graph.stream(
+        new Command({ resume: resumeValue }),
+        { configurable: { thread_id: threadId }, streamMode: 'updates' },
+      )
+
+      let summary = 'Planning complete.'
+      let proposalCount = 0
+
+      for await (const chunk of stream) {
+        // Graph may interrupt again if rejected and re-drafted
+        if ('__interrupt__' in chunk) {
+          const interruptValue = (chunk as any).__interrupt__[0]?.value
+          mainWindow?.webContents.send('agent-interrupted', interruptValue)
+          return { success: true, interrupted: true }
+        }
+        for (const v of Object.values(chunk as object)) {
+          if ((v as any)?.summary) summary = (v as any).summary
+          if ((v as any)?.proposals) proposalCount = ((v as any).proposals as any[]).length
+        }
+      }
+
+      activeWeekPlanThread = null
+      mainWindow?.webContents.send('agent-done', { summary, proposalCount })
+      return { success: true }
+    } catch (err: any) {
+      activeWeekPlanThread = null
+      recordAiError(err)
+      console.error('[main] resume-week-plan error:', err)
+      mainWindow?.webContents.send('agent-done', { error: err?.message })
+      return { success: false, error: err?.message ?? String(err) }
+    }
+  })
+
+  ipcMain.handle('get-proposals', () => {
+    try {
+      return getPendingProposals(db)
+    } catch (err) {
+      console.error('[main] get-proposals error:', err)
+      return []
+    }
+  })
+
+  ipcMain.handle('approve-proposal', (_event, proposalId: string) => {
+    try {
+      updateProposalStatus(db, proposalId, 'approved')
+      return { success: true }
+    } catch (err) {
+      console.error('[main] approve-proposal error:', err)
+      return { success: false }
+    }
+  })
+
+  ipcMain.handle('reject-proposal', (_event, proposalId: string) => {
+    try {
+      updateProposalStatus(db, proposalId, 'rejected')
+      return { success: true }
+    } catch (err) {
+      console.error('[main] reject-proposal error:', err)
+      return { success: false }
     }
   })
 }
@@ -605,6 +811,11 @@ app.whenReady().then(() => {
 
   registerIpcHandlers()
   createWindow()
+
+  // Check Ollama availability (non-blocking — just sets the flag)
+  checkOllamaAvailable().then(available => {
+    console.log(`[main] Ollama available: ${available}`)
+  })
 
   // Initial sync after window is ready
   setTimeout(() => {

@@ -16,6 +16,7 @@ interface CadenceBridge {
   getIntentions: (weekKey: string) => Promise<{ intentions: string[]; updatedAt: number } | null>
   saveIntentions: (weekKey: string, intentions: string[]) => Promise<{ success: boolean }>
   getApiKey: () => Promise<{ configured: boolean; masked: string }>
+  getAiStatus: () => Promise<{ lastError: string | null }>
   saveApiKey: (key: string) => Promise<{ success: boolean }>
   getCacheEntries: () => Promise<any[]>
   updateCacheEntry: (normalizedTitle: string, newCategory: string) => Promise<{ success: boolean }>
@@ -28,7 +29,15 @@ interface CadenceBridge {
   triggerSync: () => Promise<void>
   importIcs: (filePath: string) => Promise<{ success: boolean; count: number }>
   correctCategory: (eventId: string, category: string) => Promise<{ success: boolean }>
-  onSyncStatus: (cb: (status: any) => void) => void
+  triggerWeekPlan: (weekKey: string) => Promise<{ success: boolean; summary?: string; error?: string }>
+  getProposals: () => Promise<any[]>
+  approveProposal: (proposalId: string) => Promise<{ success: boolean }>
+  rejectProposal: (proposalId: string) => Promise<{ success: boolean }>
+  resumeWeekPlan: (decision: 'approved' | 'rejected', reason?: string) => Promise<{ success: boolean }>
+  onSyncStatus: (cb: (status: any) => void) => (() => void) | void
+  onAgentStep: (cb: (step: any) => void) => (() => void) | void
+  onAgentDone: (cb: (result: any) => void) => (() => void) | void
+  onAgentInterrupted: (cb: (data: { proposals: any[]; summary: string; draftRound: number }) => void) => (() => void) | void
 }
 
 const stub: CadenceBridge = {
@@ -39,6 +48,7 @@ const stub: CadenceBridge = {
   getIntentions: async () => null,
   saveIntentions: async () => ({ success: false }),
   getApiKey: async () => ({ configured: false, masked: '' }),
+  getAiStatus: async () => ({ lastError: null }),
   saveApiKey: async () => ({ success: false }),
   getCacheEntries: async () => [],
   updateCacheEntry: async () => ({ success: false }),
@@ -51,7 +61,15 @@ const stub: CadenceBridge = {
   triggerSync: async () => {},
   importIcs: async () => ({ success: false, count: 0 }),
   correctCategory: async () => ({ success: false }),
-  onSyncStatus: () => {}
+  triggerWeekPlan: async () => ({ success: false }),
+  getProposals: async () => [],
+  approveProposal: async () => ({ success: false }),
+  rejectProposal: async () => ({ success: false }),
+  resumeWeekPlan: async () => ({ success: false }),
+  onSyncStatus: () => {},
+  onAgentStep: () => {},
+  onAgentDone: () => {},
+  onAgentInterrupted: () => {},
 }
 
 export function getBridge(): CadenceBridge {

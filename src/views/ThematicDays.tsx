@@ -1,7 +1,8 @@
 import React, { useState, useEffect, useRef } from 'react'
-import { getISOWeek, getYear } from 'date-fns'
+import { getISOWeek, getISOWeekYear } from 'date-fns'
 import { useWeekData } from '../hooks/useWeekData'
 import { ThemeDayCard } from '../components/ThemeDayCard'
+import { TextInput } from '../components/TextInput'
 import { getBridge } from '../bridge'
 
 interface ThematicDaysProps {
@@ -12,7 +13,7 @@ const MAX_INTENTIONS = 3
 
 function currentWeekKey(): string {
   const now = new Date()
-  return `${getYear(now)}-W${String(getISOWeek(now)).padStart(2, '0')}`
+  return `${getISOWeekYear(now)}-W${String(getISOWeek(now)).padStart(2, '0')}`
 }
 
 function weekKeyOrdinal(weekKey: string): number | null {
@@ -103,7 +104,7 @@ export function ThematicDays({ weekKey }: ThematicDaysProps) {
               {Array.from({ length: MAX_INTENTIONS }, (_, i) => (
                 <div key={i} style={styles.intentionRow}>
                   <span style={styles.intentionNum}>{i + 1}</span>
-                  <input
+                  <TextInput
                     style={styles.intentionInput}
                     type="text"
                     placeholder={i === 0 ? 'e.g. Protect 2h deep work each morning' : 'Add a priority…'}
@@ -228,14 +229,7 @@ const styles: Record<string, React.CSSProperties> = {
   },
   intentionInput: {
     flex: 1,
-    background: 'var(--color-surface)',
-    border: '1px solid var(--color-border)',
-    borderRadius: 6,
-    padding: '8px 12px',
-    fontSize: 13,
-    fontFamily: 'inherit',
-    color: 'var(--color-text)',
-    outline: 'none'
+    fontSize: 12
   },
   intentionsReadOnly: {
     margin: 0,

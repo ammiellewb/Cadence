@@ -1,5 +1,5 @@
 import Database from 'better-sqlite3'
-import { getISOWeek, getYear } from 'date-fns'
+import { getISOWeek, getISOWeekYear } from 'date-fns'
 import { CalEvent, WeeklyAnalysis, WeeklyBreakdown } from '../src/types'
 
 export function normalizeTitle(title: string, calendarName: string): string {
@@ -69,6 +69,18 @@ export function initDb(dbPath: string): Database.Database {
       is_default INTEGER NOT NULL DEFAULT 0,
       sort_order INTEGER NOT NULL DEFAULT 999
     );
+
+    CREATE TABLE IF NOT EXISTS proposals (
+      proposal_id TEXT PRIMARY KEY,
+      event_id TEXT NOT NULL,
+      action TEXT NOT NULL,
+      rationale TEXT NOT NULL,
+      new_time TEXT,
+      status TEXT NOT NULL DEFAULT 'pending',
+      created_at INTEGER
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_proposals_status ON proposals(status);
   `)
 
   // Seed default categories (INSERT OR IGNORE so existing rows are untouched)
@@ -128,7 +140,7 @@ export function initDb(dbPath: string): Database.Database {
 
 function computeWeekKey(date: Date): string {
   const week = getISOWeek(date)
-  const year = getYear(date)
+  const year = getISOWeekYear(date)
   return `${year}-W${String(week).padStart(2, '0')}`
 }
 
@@ -294,11 +306,11 @@ export function getAllHistoricalBreakdowns(db: Database.Database): WeeklyBreakdo
   const rows = db.prepare(`
     SELECT
       week_key,
-      category,
+      COALESCE(category, 'Other') as category,
       SUM(CASE WHEN is_all_day = 0 AND duration_minutes < 1440 THEN duration_minutes ELSE 0 END) as minutes
     FROM events
-    WHERE week_key IS NOT NULL AND category IS NOT NULL
-    GROUP BY week_key, category
+    WHERE week_key IS NOT NULL
+    GROUP BY week_key, COALESCE(category, 'Other')
     ORDER BY week_key ASC
   `).all() as any[]
 
@@ -495,4 +507,47 @@ export function deleteCategory(db: Database.Database, name: string): void {
     db.prepare(`UPDATE title_category_cache SET category = 'Other' WHERE category = ?`).run(name)
     db.prepare('DELETE FROM categories WHERE name = ? AND is_default = 0').run(name)
   })()
+}
+
+// ─── Proposals ────────────────────────────────────────────────────────────────
+
+export interface Proposal {
+  proposal_id: string
+  event_id: string
+  event_title?: string
+  action: 'move' | 'consolidate' | 'protect' | 'flag'
+  rationale: string
+  new_time?: string
+  status: 'pending' | 'approved' | 'rejected'
+  created_at: number
+}
+
+export function getPendingProposals(db: Database.Database): Proposal[] {
+  const rows = db.prepare(`
+    SELECT p.proposal_id, p.event_id, p.action, p.rationale, p.new_time, p.status, p.created_at,
+           e.title as event_title
+    FROM proposals p
+    LEFT JOIN events e ON e.id = p.event_id
+    WHERE p.status = 'pending'
+    ORDER BY p.created_at DESC
+  `).all() as any[]
+
+  return rows.map(r => ({
+    proposal_id: r.proposal_id,
+    event_id: r.event_id,
+    event_title: r.event_title ?? undefined,
+    action: r.action as Proposal['action'],
+    rationale: r.rationale,
+    new_time: r.new_time ?? undefined,
+    status: r.status as Proposal['status'],
+    created_at: r.created_at,
+  }))
+}
+
+export function updateProposalStatus(
+  db: Database.Database,
+  proposalId: string,
+  status: 'approved' | 'rejected',
+): void {
+  db.prepare('UPDATE proposals SET status = ? WHERE proposal_id = ?').run(status, proposalId)
 }

@@ -1,10 +1,14 @@
-import Anthropic from '@anthropic-ai/sdk'
+import { generateText } from 'ai'
+import { createOpenAI } from '@ai-sdk/openai'
 import { CalEvent, WeeklyBreakdown, ThematicDay, InsightCard } from '../src/types'
 
 const DEFAULT_CATEGORIES = ['Work', 'Research', 'Personal', 'Classes', 'Social', 'Admin', 'Health', 'Other']
+const CATEGORIZATION_MODEL = 'gpt-5-nano'
+const ANALYSIS_MODEL = 'gpt-4.1-mini'
 
-function makeClient(apiKey: string): Anthropic {
-  return new Anthropic({ apiKey })
+function makeModel(apiKey: string, model: string) {
+  const openai = createOpenAI({ apiKey })
+  return openai(model)
 }
 
 const BATCH_SIZE = 50
@@ -157,25 +161,22 @@ export async function categorizeUniqueTitles(
 ): Promise<Record<string, string>> {
   if (uniqueTitles.length === 0) return {}
 
-  const client = makeClient(apiKey)
   const result: Record<string, string> = {}
 
   for (let i = 0; i < uniqueTitles.length; i += BATCH_SIZE) {
     const batch = uniqueTitles.slice(i, i + BATCH_SIZE)
     const lines = batch.map((t, idx) => `${idx} | ${t}`).join('\n')
 
-    const message = await client.messages.create({
-      model: 'claude-sonnet-4-6',
-      max_tokens: 4096,
+    const { text } = await generateText({
+      model: makeModel(apiKey, CATEGORIZATION_MODEL),
+      maxOutputTokens: 4096,
+      temperature: 0,
       system: `You are a calendar categorization engine. Given a list of normalized event titles (format: "index | calendarName|title"), assign each a category.
 Valid categories: ${categories.join(', ')}.
 Respond ONLY with a JSON object mapping the index number (as a string key) to category. No markdown, no explanation.
 Example: {"0": "Work", "1": "Personal"}`,
-      messages: [{ role: 'user', content: lines }]
+      prompt: lines,
     })
-
-    const textBlock = message.content.find(b => b.type === 'text')
-    const text = textBlock && textBlock.type === 'text' ? textBlock.text : '{}'
 
     try {
       const parsed: Record<string, string> = JSON.parse(text)
@@ -186,7 +187,7 @@ Example: {"0": "Work", "1": "Personal"}`,
         }
       }
     } catch {
-      console.error('[claudeClient] Failed to parse categorization batch:', text.slice(0, 200))
+      console.error('[aiClient] Failed to parse categorization batch:', text.slice(0, 200))
     }
   }
 
@@ -200,8 +201,6 @@ export async function generateThematicDays(
   intentions: string[] = []
 ): Promise<ThematicDay[]> {
   if (currentWeek.length === 0) return []
-
-  const client = makeClient(apiKey)
 
   const historyText = weeklyBreakdowns
     .map(wb => {
@@ -249,15 +248,13 @@ Each object must have:
 Respond ONLY with a valid JSON array. No markdown, no explanation.
 Example: [{"dayOfWeek": 1, "theme": "Deep Work", "fitScore": 82, "highSwitching": false}]`
 
-  const message = await client.messages.create({
-    model: 'claude-sonnet-4-6',
-    max_tokens: 2048,
+  const { text } = await generateText({
+    model: makeModel(apiKey, ANALYSIS_MODEL),
+    maxOutputTokens: 2048,
+    temperature: 0,
     system: 'You are a calendar pattern analysis engine. Respond only with valid JSON.',
-    messages: [{ role: 'user', content: prompt }]
+    prompt,
   })
-
-  const textBlock = message.content.find(b => b.type === 'text')
-  const text = textBlock && textBlock.type === 'text' ? textBlock.text : '[]'
 
   try {
     const parsed = JSON.parse(text)
@@ -269,7 +266,7 @@ Example: [{"dayOfWeek": 1, "theme": "Deep Work", "fitScore": 82, "highSwitching"
     }
     return localFallbackThematicDays(currentWeek)
   } catch {
-    console.error('[claudeClient] Failed to parse thematic days response:', text)
+    console.error('[aiClient] Failed to parse thematic days response:', text)
     return localFallbackThematicDays(currentWeek)
   }
 }
@@ -281,8 +278,6 @@ export async function generateInsights(
   intentions: string[] = []
 ): Promise<InsightCard[]> {
   if (currentWeek.length === 0 && weeklyBreakdowns.length === 0) return []
-
-  const client = makeClient(apiKey)
 
   const historyText = weeklyBreakdowns
     .map(wb => {
@@ -330,21 +325,19 @@ Each card must have:
 Respond ONLY with a valid JSON array. No markdown, no explanation.
 Example: [{"title": "Heavy Admin Week", "body": "Admin tasks took up 40% of your time this week, double the usual 20%.", "type": "flag"}]`
 
-  const message = await client.messages.create({
-    model: 'claude-sonnet-4-6',
-    max_tokens: 1024,
+  const { text } = await generateText({
+    model: makeModel(apiKey, ANALYSIS_MODEL),
+    maxOutputTokens: 1024,
+    temperature: 0.2,
     system: 'You are a productivity insight engine. Respond only with valid JSON.',
-    messages: [{ role: 'user', content: prompt }]
+    prompt,
   })
-
-  const textBlock = message.content.find(b => b.type === 'text')
-  const text = textBlock && textBlock.type === 'text' ? textBlock.text : '[]'
 
   try {
     const parsed = JSON.parse(text)
     return sanitizeInsights(parsed)
   } catch {
-    console.error('[claudeClient] Failed to parse insights response:', text)
+    console.error('[aiClient] Failed to parse insights response:', text)
     return []
   }
 }

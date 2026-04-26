@@ -1,10 +1,10 @@
 import React from 'react'
-import { getISOWeek, getYear, addWeeks, subWeeks, startOfISOWeek, endOfISOWeek, format } from 'date-fns'
+import { getISOWeek, getISOWeekYear, addWeeks, subWeeks, startOfISOWeek, endOfISOWeek, format } from 'date-fns'
 import { SyncStatus } from '../types'
 
 interface SidebarProps {
-  currentView: 'weekly' | 'themes' | 'insights' | 'settings'
-  onViewChange: (view: 'weekly' | 'themes' | 'insights' | 'settings') => void
+  currentView: 'weekly' | 'themes' | 'insights' | 'agent' | 'settings'
+  onViewChange: (view: 'weekly' | 'themes' | 'insights' | 'agent' | 'settings') => void
   weekKey: string
   onWeekChange: (weekKey: string) => void
   syncStatus: SyncStatus
@@ -26,7 +26,7 @@ function weekKeyToDate(weekKey: string): Date {
 
 function dateToWeekKey(date: Date): string {
   const week = getISOWeek(date)
-  const year = getYear(date)
+  const year = getISOWeekYear(date)
   return `${year}-W${String(week).padStart(2, '0')}`
 }
 
@@ -61,10 +61,11 @@ export function Sidebar({
 
   const isCurrentWeek = weekKey === dateToWeekKey(new Date())
 
-  const navItems: Array<{ id: 'weekly' | 'themes' | 'insights'; label: string; icon: string }> = [
+  const navItems: Array<{ id: 'weekly' | 'themes' | 'insights' | 'agent'; label: string; icon: string }> = [
     { id: 'weekly', label: 'Weekly Breakdown', icon: '▦' },
     { id: 'themes', label: 'Thematic Days', icon: '◈' },
-    { id: 'insights', label: 'Insights', icon: '◎' }
+    { id: 'insights', label: 'Insights', icon: '◎' },
+    { id: 'agent', label: 'Week Planner', icon: '◆' },
   ]
 
   const syncLabel = (() => {
@@ -85,7 +86,7 @@ export function Sidebar({
     <aside style={styles.sidebar}>
       {/* App title */}
       <div style={styles.title}>
-        <span style={styles.titleDot}>●</span> Cadence
+        <span style={styles.titleDot}>🗓️</span> Cadence
       </div>
 
       {/* Week picker */}

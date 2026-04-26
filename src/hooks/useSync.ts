@@ -7,10 +7,14 @@ export function useSync() {
 
   useEffect(() => {
     const bridge = getBridge()
-    bridge.onSyncStatus((status: SyncStatus) => {
+    const unsubscribe = bridge.onSyncStatus((status: SyncStatus) => {
       setSyncStatus(status)
     })
     bridge.triggerSync()
+
+    return () => {
+      if (typeof unsubscribe === 'function') unsubscribe()
+    }
   }, [])
 
   const triggerSync = () => getBridge().triggerSync()

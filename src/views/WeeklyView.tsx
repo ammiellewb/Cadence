@@ -1,5 +1,5 @@
 import React, { useState } from 'react'
-import { addWeeks, getISOWeek, getYear, startOfISOWeek } from 'date-fns'
+import { addWeeks, getISOWeek, getISOWeekYear, startOfISOWeek } from 'date-fns'
 import { useWeekData } from '../hooks/useWeekData'
 import { BreakdownBar } from '../components/BreakdownBar'
 import { ContextStrip } from '../components/ContextStrip'
@@ -38,7 +38,7 @@ function weekKeyOrdinal(weekKey: string): number | null {
 
 function isFutureWeek(weekKey: string): boolean {
   const now = new Date()
-  const current = `${getYear(now)}-W${String(getISOWeek(now)).padStart(2, '0')}`
+  const current = `${getISOWeekYear(now)}-W${String(getISOWeek(now)).padStart(2, '0')}`
   const targetOrd = weekKeyOrdinal(weekKey)
   const currentOrd = weekKeyOrdinal(current)
   if (targetOrd === null || currentOrd === null) return false
@@ -55,7 +55,7 @@ export function WeeklyView({ weekKey }: WeeklyViewProps) {
   return (
     <div style={styles.container}>
       <h2 style={styles.heading}>Weekly Breakdown</h2>
-
+      
       {loading ? (
         <div style={styles.loading}>Loading…</div>
       ) : (
