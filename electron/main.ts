@@ -11,10 +11,13 @@ import {
   getRecentWeeklyBreakdowns,
   getAllHistoricalBreakdowns,
   getUncategorizedEvents,
+  getEventCount,
   normalizeTitle,
   getCachedCategory,
   writeCache,
   bumpCacheSeen,
+  markUnresolved,
+  getUnresolvedInCooldown,
   setEventCategory,
   getIntentions,
   saveIntentions,
@@ -162,8 +165,18 @@ async function _runPipelineImpl(apiKey: string): Promise<void> {
   const claudeQueue = new Map<string, string[]>()
   const ollamaQueue = new Map<string, string[]>()
 
+  // Layer 0: negative cache — titles every layer already failed on are skipped
+  // until their cooldown expires, so one bad title can't trigger model calls hourly.
+  const cooling = getUnresolvedInCooldown(db)
+  const skipped = new Set<string>()
+
   for (const event of uncategorized) {
     const key = normalizeTitle(event.title, event.calendarName)
+
+    if (cooling.has(key)) {
+      skipped.add(key)
+      continue
+    }
 
     // Layer 1: exact title cache
     const cached = getCachedCategory(db, key)
@@ -189,14 +202,16 @@ async function _runPipelineImpl(apiKey: string): Promise<void> {
   // Run Ollama on the full queue, then keep only misses/low-confidence for Claude
   if (ollamaQueue.size > 0) {
     const ollamaTitles = [...ollamaQueue.keys()]
-    const ollamaResults = await classifyWithOllama(ollamaTitles)
-    for (const [normalizedTitle, category] of Object.entries(ollamaResults)) {
-      writeCache(db, normalizedTitle, category, 0.7, 'ollama')
-      for (const id of ollamaQueue.get(normalizedTitle) ?? []) {
-        setEventCategory(db, id, category)
+    // Persist each batch as it returns so a restart mid-run keeps what's done.
+    await classifyWithOllama(ollamaTitles, 0.65, (batchResults) => {
+      for (const [normalizedTitle, category] of Object.entries(batchResults)) {
+        writeCache(db, normalizedTitle, category, 0.7, 'ollama')
+        for (const id of ollamaQueue.get(normalizedTitle) ?? []) {
+          setEventCategory(db, id, category)
+        }
+        ollamaQueue.delete(normalizedTitle)  // resolved — don't send to Claude
       }
-      ollamaQueue.delete(normalizedTitle)  // resolved — don't send to Claude
-    }
+    })
     // Remaining entries in ollamaQueue are low-confidence → escalate to Claude
     for (const [key, ids] of ollamaQueue.entries()) {
       if (!claudeQueue.has(key)) claudeQueue.set(key, [])
@@ -204,6 +219,9 @@ async function _runPipelineImpl(apiKey: string): Promise<void> {
     }
   }
 
+  if (skipped.size > 0) {
+    console.log(`[categorization] Skipped ${skipped.size} unresolved titles still in cooldown`)
+  }
   if (claudeQueue.size === 0) return
 
   const uniqueTitles = [...claudeQueue.keys()]

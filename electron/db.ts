@@ -10,6 +10,17 @@ export function normalizeTitle(title: string, calendarName: string): string {
   return `${calendarName}|${cleaned}`
 }
 
+// Sentinel category for titles every classification layer failed on.
+// Rows with this category are negative-cache entries: they are skipped by the
+// pipeline during a cooldown window and never used to train the keyword model.
+export const UNRESOLVED_CATEGORY = '__unresolved__'
+
+// Cooldown doubles with each failed attempt: 1d, 2d, 4d, then capped at 7d.
+export function unresolvedCooldownMs(attempts: number): number {
+  const day = 24 * 60 * 60 * 1000
+  return Math.min(7 * day, day * Math.pow(2, Math.max(0, attempts - 1)))
+}
+
 export function initDb(dbPath: string): Database.Database {
   const db = new Database(dbPath)
 
@@ -100,6 +111,15 @@ export function initDb(dbPath: string): Database.Database {
   ] as const
   for (const [name, color, order] of defaults) {
     insertCat.run(name, color, order)
+  }
+
+  // Migrate existing DBs that predate the negative-cache columns
+  for (const ddl of [
+    `ALTER TABLE title_category_cache ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0`,
+    `ALTER TABLE title_category_cache ADD COLUMN last_attempt INTEGER`,
+    `ALTER TABLE title_category_cache ADD COLUMN failure_reason TEXT`,
+  ]) {
+    try { db.exec(ddl) } catch { /* column already exists */ }
   }
 
   // Migrate existing DBs that predate the is_all_day column
@@ -371,8 +391,8 @@ export function setEventCategory(db: Database.Database, eventId: string, categor
 
 export function getCachedCategory(db: Database.Database, normalizedTitle: string): string | null {
   const row = db.prepare(
-    'SELECT category FROM title_category_cache WHERE normalized_title = ?'
-  ).get(normalizedTitle) as { category: string } | undefined
+    'SELECT category FROM title_category_cache WHERE normalized_title = ? AND category != ?'
+  ).get(normalizedTitle, UNRESOLVED_CATEGORY) as { category: string } | undefined
   return row?.category ?? null
 }
 
@@ -391,8 +411,39 @@ export function writeCache(
       confidence = excluded.confidence,
       source = excluded.source,
       seen_count = seen_count + 1,
-      last_seen = excluded.last_seen
+      last_seen = excluded.last_seen,
+      failure_reason = NULL
   `).run(normalizedTitle, category, confidence, source, Date.now())
+}
+
+// Record that every layer failed to classify this title. attempts/last_attempt
+// drive the pipeline cooldown; failure_reason is kept for later review.
+export function markUnresolved(db: Database.Database, normalizedTitle: string, reason: string): void {
+  db.prepare(`
+    INSERT INTO title_category_cache
+      (normalized_title, category, confidence, source, seen_count, last_seen, attempts, last_attempt, failure_reason)
+    VALUES (?, ?, 0, 'pipeline', 1, ?, 1, ?, ?)
+    ON CONFLICT(normalized_title) DO UPDATE SET
+      attempts = attempts + 1,
+      last_attempt = excluded.last_attempt,
+      last_seen = excluded.last_seen,
+      failure_reason = excluded.failure_reason
+    WHERE category = ?
+  `).run(normalizedTitle, UNRESOLVED_CATEGORY, Date.now(), Date.now(), reason, UNRESOLVED_CATEGORY)
+}
+
+// Titles whose last failed attempt is still inside the cooldown window.
+export function getUnresolvedInCooldown(db: Database.Database, now = Date.now()): Set<string> {
+  const rows = db.prepare(
+    'SELECT normalized_title, attempts, last_attempt FROM title_category_cache WHERE category = ?'
+  ).all(UNRESOLVED_CATEGORY) as Array<{ normalized_title: string; attempts: number; last_attempt: number | null }>
+  const cooling = new Set<string>()
+  for (const r of rows) {
+    if (r.last_attempt != null && now - r.last_attempt < unresolvedCooldownMs(r.attempts)) {
+      cooling.add(r.normalized_title)
+    }
+  }
+  return cooling
 }
 
 export function bumpCacheSeen(db: Database.Database, normalizedTitle: string): void {
@@ -441,8 +492,8 @@ export function getAllCacheEntries(
   db: Database.Database
 ): Array<{ normalized_title: string; category: string; seen_count: number }> {
   return db.prepare(
-    'SELECT normalized_title, category, seen_count FROM title_category_cache'
-  ).all() as any[]
+    'SELECT normalized_title, category, seen_count FROM title_category_cache WHERE category != ?'
+  ).all(UNRESOLVED_CATEGORY) as any[]
 }
 
 export interface CacheRow {
@@ -452,11 +503,15 @@ export interface CacheRow {
   source: string
   seen_count: number
   last_seen: number
+  attempts: number
+  last_attempt: number | null
+  failure_reason: string | null
 }
 
 export function getCacheEntries(db: Database.Database): CacheRow[] {
   return db.prepare(`
-    SELECT normalized_title, category, confidence, source, seen_count, last_seen
+    SELECT normalized_title, category, confidence, source, seen_count, last_seen,
+           attempts, last_attempt, failure_reason
     FROM title_category_cache
     ORDER BY seen_count DESC
   `).all() as CacheRow[]

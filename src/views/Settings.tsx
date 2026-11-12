@@ -5,11 +5,15 @@ import { PALETTE_16 } from '../colors'
 
 const SOURCE_LABELS: Record<string, string> = {
   user:        'You',
-  openai:      'OpenAI',
+  openai:      'OpenAI (legacy)',
   claude:      'Claude',
   ollama:      'Ollama',
-  local_model: 'Model'
+  local_model: 'Model',
+  pipeline:    'Unresolved'
 }
+
+// Mirrors UNRESOLVED_CATEGORY in electron/db.ts: a title every layer failed on.
+const UNRESOLVED = '__unresolved__'
 
 interface CacheEntry {
   normalized_title: string
@@ -18,6 +22,9 @@ interface CacheEntry {
   source: string
   seen_count: number
   last_seen: number
+  attempts?: number
+  last_attempt?: number | null
+  failure_reason?: string | null
 }
 
 function parseTitleKey(normalizedTitle: string): { calendar: string; pattern: string } {
@@ -127,7 +134,15 @@ function CacheRow({
   const { calendar, pattern } = parseTitleKey(entry.normalized_title)
   const [editing, setEditing]   = useState(false)
   const [working, setWorking]   = useState(false)
-  const catColor = categories.find(c => c.name === entry.category)?.color ?? '#8C8C8C'
+  const isUnresolved = entry.category === UNRESOLVED
+  const catColor = isUnresolved
+    ? '#8C8C8C'
+    : categories.find(c => c.name === entry.category)?.color ?? '#8C8C8C'
+  const unresolvedHint = isUnresolved
+    ? `No layer could classify this title (${entry.attempts ?? 0} attempt${entry.attempts === 1 ? '' : 's'}` +
+      (entry.failure_reason ? `, last: ${entry.failure_reason}` : '') +
+      `). Click to assign a category.`
+    : 'Click to change category'
 
   async function handleCategoryChange(e: React.ChangeEvent<HTMLSelectElement>) {
     const newCat = e.target.value
@@ -150,12 +165,13 @@ function CacheRow({
         {editing ? (
           <select
             style={styles.categorySelect}
-            value={entry.category}
+            value={isUnresolved ? '' : entry.category}
             onChange={handleCategoryChange}
             onBlur={() => setEditing(false)}
             disabled={working}
             autoFocus
           >
+            {isUnresolved && <option value="" disabled>Choose…</option>}
             {categories.map(c => (
               <option key={c.name} value={c.name}>{c.name}</option>
             ))}
@@ -164,9 +180,9 @@ function CacheRow({
           <button
             style={{ ...styles.categoryBadge, background: catColor + '22', color: catColor, borderColor: catColor + '55' }}
             onClick={() => setEditing(true)}
-            title="Click to change category"
+            title={unresolvedHint}
           >
-            {entry.category}
+            {isUnresolved ? 'Unresolved' : entry.category}
           </button>
         )}
       </div>
@@ -441,7 +457,8 @@ export function Settings() {
     const q = search.toLowerCase()
     if (!q) return entries
     return entries.filter(e =>
-      e.normalized_title.includes(q) || e.category.toLowerCase().includes(q)
+      e.normalized_title.includes(q) ||
+      (e.category === UNRESOLVED ? 'unresolved' : e.category.toLowerCase()).includes(q)
     )
   }, [entries, search])
 
@@ -473,6 +490,8 @@ export function Settings() {
           Every event title Cadence has categorized is stored here. Click a category badge to correct it —
           the change applies immediately to all matching events and takes priority over future AI predictions.
           Deleting a rule re-classifies that title on the next sync.
+          Titles marked <em>Unresolved</em> are ones no layer could classify; they're retried with a growing
+          cooldown, and assigning a category here resolves them immediately.
         </p>
 
         <div style={styles.searchRow}>
