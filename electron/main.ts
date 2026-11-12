@@ -33,7 +33,8 @@ import {
 } from './db'
 import { syncCalendars } from './calendarSync'
 import { parseIcsFile } from './icsParser'
-import { categorizeUniqueTitles, generateThematicDays, generateInsights } from './claudeClient'
+import { generateThematicDays, generateInsights } from './claudeClient'
+import { categorizeTitlesWithClaude } from './anthropicClassifier'
 import { buildKeywordModel, classifyLocally } from './localClassifier'
 import { checkOllamaAvailable, classifyWithOllama } from './ollamaClient'
 import { createWeekPlanGraph, graphCheckpointer, Command } from '../agent/langraph/graph'
@@ -88,7 +89,8 @@ function loadDotEnv(): void {
 }
 
 function getApiKey(userDataPath: string): string | undefined {
-  return process.env.OPENAI_API_KEY ?? process.env.ANTHROPIC_API_KEY ?? loadConfig(userDataPath).apiKey
+  // Every AI call (classification, weekly analysis, week planner) goes to Anthropic.
+  return process.env.ANTHROPIC_API_KEY ?? loadConfig(userDataPath).apiKey
 }
 
 // ─── Week key helper ──────────────────────────────────────────────────────────
@@ -127,11 +129,11 @@ let lastAiErrorMessage: string | null = null
 
 function describeAiError(err: unknown): string {
   const message = err instanceof Error ? err.message : String(err)
-  if (/credit balance is too low/i.test(message)) {
-    return 'AI analysis is unavailable because the configured OpenAI API account is out of credits.'
+  if (/credit balance/i.test(message)) {
+    return 'AI analysis is unavailable because the Anthropic API account is out of credits.'
   }
-  if (/api key/i.test(message)) {
-    return 'AI analysis is unavailable because the OpenAI API key is invalid or missing.'
+  if (/api key|authentication|x-api-key/i.test(message)) {
+    return 'AI analysis is unavailable because the Anthropic API key is invalid or missing.'
   }
   return `AI analysis failed: ${message}`
 }
@@ -230,17 +232,31 @@ async function _runPipelineImpl(apiKey: string): Promise<void> {
   const categoryNames = getCategories(db).map(c => c.name)
 
   try {
-    const results = await categorizeUniqueTitles(uniqueTitles, apiKey, categoryNames)
+    const results = await categorizeTitlesWithClaude(uniqueTitles, apiKey, categoryNames)
     clearAiError()
     for (const [normalizedTitle, category] of Object.entries(results)) {
-      writeCache(db, normalizedTitle, category, 0.8, 'openai')
+      writeCache(db, normalizedTitle, category, 0.8, 'claude')
       for (const id of claudeQueue.get(normalizedTitle) ?? []) {
         setEventCategory(db, id, category)
       }
     }
+    // Titles that came back without a category: Ollama was low-confidence and
+    // Claude returned nothing usable. Park them so they aren't retried every sync.
+    let unresolved = 0
+    for (const normalizedTitle of uniqueTitles) {
+      if (!(normalizedTitle in results)) {
+        markUnresolved(db, normalizedTitle, 'no_category')
+        unresolved++
+      }
+    }
+    if (unresolved > 0) console.log(`[categorization] Marked ${unresolved} titles unresolved`)
   } catch (err) {
     recordAiError(err)
-    console.error('[main] categorizeUniqueTitles failed:', err)
+    console.error('[main] categorizeTitlesWithClaude failed:', err)
+    // The whole batch failed (bad key, credits, network). Back these titles off
+    // too, with the error recorded, so a dead API doesn't re-run Ollama hourly.
+    const reason = `claude_error: ${(err as Error)?.message?.slice(0, 160) ?? String(err)}`
+    for (const normalizedTitle of uniqueTitles) markUnresolved(db, normalizedTitle, reason)
   }
 }
 

@@ -76,14 +76,14 @@ function ApiKeySection() {
     <section style={styles.section}>
       <h3 style={styles.sectionTitle}>API Key</h3>
       <p style={styles.hint}>
-        Your OpenAI API key is stored locally in the app's user data folder, never committed to the repo.
+        Your Anthropic API key is stored locally in the app's user data folder, never committed to the repo.
       </p>
       {editing ? (
         <div style={styles.apiKeyRow}>
           <input
             style={styles.apiKeyInput}
             type="password"
-            placeholder="sk-proj-…"
+            placeholder="sk-ant-…"
             value={draft}
             onChange={e => setDraft(e.target.value)}
             onKeyDown={e => { if (e.key === 'Enter') handleSave() }}

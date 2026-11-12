@@ -1,7 +1,18 @@
-import { tool } from 'ai'
 import { z } from 'zod'
 import { randomUUID } from 'crypto'
 import Database from 'better-sqlite3'
+
+// Provider-neutral tool definition. The draft node wraps each one for the
+// Anthropic tool runner; the MCP server or tests can call `execute` directly.
+export interface ToolDef<S extends z.ZodType = z.ZodType> {
+  description: string
+  inputSchema: S
+  execute: (input: z.infer<S>) => Promise<unknown>
+}
+
+function tool<S extends z.ZodType>(def: ToolDef<S>): ToolDef<S> {
+  return def
+}
 
 // All tools run in the Electron main process with direct db access.
 export function createTools(db: Database.Database) {

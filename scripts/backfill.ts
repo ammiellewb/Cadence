@@ -8,7 +8,7 @@
  *
  * Options:
  *   --db-path <path>   Override default DB location
- *   --api-key <key>    Override OPENAI_API_KEY env var
+ *   --api-key <key>    Override ANTHROPIC_API_KEY env var
  *   --weeks <n>        Max weeks to analyze (default: all)
  *   --dry-run          Categorize only, skip analysis generation
  */
@@ -33,7 +33,8 @@ import {
   getCategories,
   getIntentions,
 } from '../electron/db'
-import { categorizeUniqueTitles, generateThematicDays, generateInsights } from '../electron/claudeClient'
+import { generateThematicDays, generateInsights } from '../electron/claudeClient'
+import { categorizeTitlesWithClaude } from '../electron/anthropicClassifier'
 import { buildKeywordModel, classifyLocally } from '../electron/localClassifier'
 import { checkOllamaAvailable, classifyWithOllama } from '../electron/ollamaClient'
 import type { ThematicDay, InsightCard } from '../src/types'
@@ -59,7 +60,6 @@ function resolveDbPath(): string {
 function resolveApiKey(): string {
   const explicit = arg('--api-key')
   if (explicit) return explicit
-  if (process.env.OPENAI_API_KEY) return process.env.OPENAI_API_KEY
   if (process.env.ANTHROPIC_API_KEY) return process.env.ANTHROPIC_API_KEY
 
   // Try the app config file (same location main.ts uses)
@@ -103,7 +103,7 @@ async function runCategorization(db: Database.Database, apiKey: string): Promise
 
   const model      = buildKeywordModel(db)
   const ollamaQueue = new Map<string, string[]>()
-  const openaiQueue = new Map<string, string[]>()
+  const claudeQueue = new Map<string, string[]>()
 
   let cacheHits = 0, localHits = 0
 
@@ -153,32 +153,32 @@ async function runCategorization(db: Database.Database, apiKey: string): Promise
       console.log('    Layer 3 (Ollama): not available, skipping')
     }
     for (const [key, ids] of ollamaQueue.entries()) {
-      if (!openaiQueue.has(key)) openaiQueue.set(key, [])
-      openaiQueue.get(key)!.push(...ids)
+      if (!claudeQueue.has(key)) claudeQueue.set(key, [])
+      claudeQueue.get(key)!.push(...ids)
     }
   }
 
-  // Layer 4: OpenAI
-  if (openaiQueue.size > 0) {
+  // Layer 4: Claude Haiku
+  if (claudeQueue.size > 0) {
     if (!apiKey) {
-      console.warn(`    Layer 4 (OpenAI): skipped — no API key (${openaiQueue.size} unresolved)`)
+      console.warn(`    Layer 4 (Claude): skipped — no API key (${claudeQueue.size} unresolved)`)
       return
     }
-    console.log(`    Layer 4 (OpenAI): sending ${openaiQueue.size} unique titles in batches…`)
+    console.log(`    Layer 4 (Claude): sending ${claudeQueue.size} unique titles in batches…`)
     const categoryNames = getCategories(db).map(c => c.name)
     try {
-      const results = await categorizeUniqueTitles([...openaiQueue.keys()], apiKey, categoryNames)
-      let openaiHits = 0
+      const results = await categorizeTitlesWithClaude([...claudeQueue.keys()], apiKey, categoryNames)
+      let claudeHits = 0
       for (const [normalizedTitle, category] of Object.entries(results)) {
-        writeCache(db, normalizedTitle, category, 0.8, 'openai')
-        for (const id of openaiQueue.get(normalizedTitle) ?? []) {
+        writeCache(db, normalizedTitle, category, 0.8, 'claude')
+        for (const id of claudeQueue.get(normalizedTitle) ?? []) {
           setEventCategory(db, id, category)
         }
-        openaiHits++
+        claudeHits++
       }
-      console.log(`    Layer 4 (OpenAI): ${openaiHits} resolved`)
+      console.log(`    Layer 4 (Claude): ${claudeHits} resolved`)
     } catch (err: any) {
-      console.error(`    Layer 4 (OpenAI): failed — ${err?.message}`)
+      console.error(`    Layer 4 (Claude): failed — ${err?.message}`)
     }
   }
 }

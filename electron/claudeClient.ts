@@ -1,17 +1,51 @@
-import { generateText } from 'ai'
-import { createOpenAI } from '@ai-sdk/openai'
+import Anthropic from '@anthropic-ai/sdk'
 import { CalEvent, WeeklyBreakdown, ThematicDay, InsightCard } from '../src/types'
 
-const DEFAULT_CATEGORIES = ['Work', 'Research', 'Personal', 'Classes', 'Social', 'Admin', 'Health', 'Other']
-const CATEGORIZATION_MODEL = 'gpt-5-nano'
-const ANALYSIS_MODEL = 'gpt-4.1-mini'
+// Weekly analysis (thematic days, insight cards). Title classification lives in
+// anthropicClassifier.ts on Haiku; this is the heavier reasoning step.
+const ANALYSIS_MODEL = 'claude-opus-5-5'
 
-function makeModel(apiKey: string, model: string) {
-  const openai = createOpenAI({ apiKey })
-  return openai(model)
+// One JSON-only round trip. Opus 5.5 always thinks; effort is the only depth
+// control, and it rejects non-default sampling params, so none are sent.
+// Server-side fallbacks re-run a (very unlikely) safety refusal on another model.
+async function askForJson(
+  apiKey: string,
+  system: string,
+  prompt: string,
+  maxTokens: number,
+): Promise<string> {
+  const client = new Anthropic({ apiKey })
+  const response = await client.beta.messages.create({
+    model: ANALYSIS_MODEL,
+    max_tokens: maxTokens,
+    betas: ['server-side-fallback-2026-07-01'],
+    fallbacks: 'default',
+    output_config: { effort: 'medium' },
+    system,
+    messages: [{ role: 'user', content: prompt }],
+  })
+
+  if (response.stop_reason === 'refusal') {
+    throw new Error(`Claude declined the request: ${response.stop_details?.explanation ?? 'no explanation'}`)
+  }
+  if (response.stop_reason === 'max_tokens') {
+    // The JSON will be cut off mid-array; say so instead of a vague parse error.
+    throw new Error(`Claude response truncated at ${maxTokens} output tokens`)
+  }
+
+  return response.content
+    .filter((b): b is Anthropic.Beta.BetaTextBlock => b.type === 'text')
+    .map(b => b.text)
+    .join('')
 }
 
-const BATCH_SIZE = 50
+// Pull the first JSON array out of a response, tolerating fences or prose around it.
+function extractJsonArray(text: string): unknown {
+  const start = text.indexOf('[')
+  const end = text.lastIndexOf(']')
+  if (start === -1 || end <= start) throw new Error('no JSON array in response')
+  return JSON.parse(text.slice(start, end + 1))
+}
 
 const INSIGHT_TYPES = new Set<InsightCard['type']>(['pattern', 'recommendation', 'flag'])
 
@@ -152,48 +186,6 @@ function sanitizeInsights(raw: unknown): InsightCard[] {
   return cleaned.slice(0, 5)
 }
 
-// Takes deduplicated normalized titles, returns { normalizedTitle: category }.
-// Only called for titles that missed both the cache and local keyword model.
-export async function categorizeUniqueTitles(
-  uniqueTitles: string[],
-  apiKey: string,
-  categories: string[] = DEFAULT_CATEGORIES
-): Promise<Record<string, string>> {
-  if (uniqueTitles.length === 0) return {}
-
-  const result: Record<string, string> = {}
-
-  for (let i = 0; i < uniqueTitles.length; i += BATCH_SIZE) {
-    const batch = uniqueTitles.slice(i, i + BATCH_SIZE)
-    const lines = batch.map((t, idx) => `${idx} | ${t}`).join('\n')
-
-    const { text } = await generateText({
-      model: makeModel(apiKey, CATEGORIZATION_MODEL),
-      maxOutputTokens: 4096,
-      temperature: 0,
-      system: `You are a calendar categorization engine. Given a list of normalized event titles (format: "index | calendarName|title"), assign each a category.
-Valid categories: ${categories.join(', ')}.
-Respond ONLY with a JSON object mapping the index number (as a string key) to category. No markdown, no explanation.
-Example: {"0": "Work", "1": "Personal"}`,
-      prompt: lines,
-    })
-
-    try {
-      const parsed: Record<string, string> = JSON.parse(text)
-      for (const [idxStr, category] of Object.entries(parsed)) {
-        const batchIdx = Number(idxStr)
-        if (batchIdx >= 0 && batchIdx < batch.length) {
-          result[batch[batchIdx]] = category
-        }
-      }
-    } catch {
-      console.error('[aiClient] Failed to parse categorization batch:', text.slice(0, 200))
-    }
-  }
-
-  return result
-}
-
 export async function generateThematicDays(
   weeklyBreakdowns: WeeklyBreakdown[],
   currentWeek: CalEvent[],
@@ -248,16 +240,15 @@ Each object must have:
 Respond ONLY with a valid JSON array. No markdown, no explanation.
 Example: [{"dayOfWeek": 1, "theme": "Deep Work", "fitScore": 82, "highSwitching": false}]`
 
-  const { text } = await generateText({
-    model: makeModel(apiKey, ANALYSIS_MODEL),
-    maxOutputTokens: 2048,
-    temperature: 0,
-    system: 'You are a calendar pattern analysis engine. Respond only with valid JSON.',
+  const text = await askForJson(
+    apiKey,
+    'You are a calendar pattern analysis engine. Respond only with valid JSON.',
     prompt,
-  })
+    4096,
+  )
 
   try {
-    const parsed = JSON.parse(text)
+    const parsed = extractJsonArray(text)
     if (Array.isArray(parsed)) {
       const cleaned = parsed
         .map(toThematicDay)
@@ -325,16 +316,15 @@ Each card must have:
 Respond ONLY with a valid JSON array. No markdown, no explanation.
 Example: [{"title": "Heavy Admin Week", "body": "Admin tasks took up 40% of your time this week, double the usual 20%.", "type": "flag"}]`
 
-  const { text } = await generateText({
-    model: makeModel(apiKey, ANALYSIS_MODEL),
-    maxOutputTokens: 1024,
-    temperature: 0.2,
-    system: 'You are a productivity insight engine. Respond only with valid JSON.',
+  const text = await askForJson(
+    apiKey,
+    'You are a productivity insight engine. Respond only with valid JSON.',
     prompt,
-  })
+    4096,
+  )
 
   try {
-    const parsed = JSON.parse(text)
+    const parsed = extractJsonArray(text)
     return sanitizeInsights(parsed)
   } catch {
     console.error('[aiClient] Failed to parse insights response:', text)

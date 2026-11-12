@@ -161,7 +161,7 @@ export function Insights({ weekKey }: Readonly<InsightsProps>) {
         <p style={styles.emptyBody}>
           {futureWeek
             ? 'Insights are generated only for past and current weeks.'
-            : 'Insights are generated after events are synced and categorized. Make sure your OpenAI API key is configured and trigger a sync.'}
+            : 'Insights are generated after events are synced and categorized. Make sure your Anthropic API key is configured and trigger a sync.'}
         </p>
       </div>
     )
