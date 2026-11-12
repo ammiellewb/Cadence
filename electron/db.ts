@@ -269,6 +269,14 @@ export function saveWeekAnalysis(db: Database.Database, analysis: WeeklyAnalysis
   })
 }
 
+// Most recent sync of a given source (e.g. 'eventkit_full'), or null if never run.
+export function getLastSyncTime(db: Database.Database, source: string): number | null {
+  const row = db.prepare(
+    'SELECT MAX(synced_at) AS t FROM sync_log WHERE source = ?'
+  ).get(source) as { t: number | null } | undefined
+  return row?.t ?? null
+}
+
 export function logSync(db: Database.Database, source: string, count: number): void {
   db.prepare(`
     INSERT INTO sync_log (synced_at, source, events_imported)
