@@ -236,6 +236,11 @@ export function upsertEvents(db: Database.Database, events: CalEvent[]): void {
   upsertMany(events)
 }
 
+export function getEventCount(db: Database.Database): number {
+  const row = db.prepare('SELECT COUNT(*) AS n FROM events').get() as { n: number }
+  return row.n
+}
+
 export function getWeekEvents(db: Database.Database, weekKey: string): CalEvent[] {
   const rows = db.prepare(`
     SELECT * FROM events WHERE week_key = ? ORDER BY start_ts ASC

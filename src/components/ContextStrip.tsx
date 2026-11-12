@@ -5,6 +5,8 @@ import { useCategories } from '../CategoriesContext'
 interface ContextStripProps {
   date: Date
   events: CalEvent[]
+  // Render all-day / multi-day events as a thin band above the timed lanes.
+  includeAllDay?: boolean
 }
 
 function isTimedTimelineEvent(event: CalEvent): boolean {
@@ -49,7 +51,7 @@ function assignLanes(events: CalEvent[]): { lanes: LanedEvent[]; numLanes: numbe
   return { lanes, numLanes: laneEnds.length }
 }
 
-export function ContextStrip({ date, events }: Readonly<ContextStripProps>) {
+export function ContextStrip({ date, events, includeAllDay = false }: Readonly<ContextStripProps>) {
   const { getColor } = useCategories()
   const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
   const dayName = DAY_NAMES[date.getDay()]
@@ -58,9 +60,22 @@ export function ContextStrip({ date, events }: Readonly<ContextStripProps>) {
   const DAY_START_HOUR = 0
   const DAY_END_HOUR = 24
 
-  const INNER_TOP    = 3   // px from top of bar to inner area
-  const INNER_HEIGHT = 32  // px of inner area (bar is 36px total)
+  const ALL_DAY_BAND = 7   // px band for all-day events, when shown
+  const BAR_HEIGHT   = 36
   const LANE_GAP     = 1   // px gap between lanes
+
+  // All-day and multi-day events that cover this calendar date.
+  const dayStart = new Date(date.getFullYear(), date.getMonth(), date.getDate())
+  const dayEnd = new Date(dayStart.getTime() + 24 * 60 * 60 * 1000)
+  const allDayEvents = includeAllDay
+    ? events
+        .filter(e => !isTimedTimelineEvent(e) && e.start < dayEnd && e.end > dayStart)
+        .sort((a, b) => a.start.getTime() - b.start.getTime())
+    : []
+
+  const bandHeight   = allDayEvents.length > 0 ? ALL_DAY_BAND + LANE_GAP : 0
+  const INNER_TOP    = 3 + bandHeight            // px from top of bar to timed lanes
+  const INNER_HEIGHT = BAR_HEIGHT - 4 - bandHeight  // px available to timed lanes
 
   const dayEvents = events
     .filter(e => {
@@ -114,6 +129,29 @@ export function ContextStrip({ date, events }: Readonly<ContextStripProps>) {
           return <div key={hour} style={{ ...styles.tick, left: `${pct}%` }} />
         })}
 
+        {/* All-day band — events share the width side by side */}
+        {allDayEvents.map((event, i) => {
+          const slice = 100 / allDayEvents.length
+          const spansOn = event.end.getTime() - dayEnd.getTime() > 0 || event.start < dayStart
+          return (
+            <div
+              key={`allday-${event.id}`}
+              style={{
+                position: 'absolute',
+                left: `${i * slice}%`,
+                width: `calc(${slice}% - 1px)`,
+                top: 3,
+                height: ALL_DAY_BAND,
+                background: getColor(event.category),
+                opacity: 0.85,
+                borderRadius: 2,
+                cursor: 'default'
+              }}
+              title={`${event.title}\n${event.category ?? 'Uncategorized'}\nall-day${spansOn ? ' (multi-day)' : ''}`}
+            />
+          )
+        })}
+
         {/* Event blocks — proportionally sliced by lane */}
         {lanedEvents.map(({ event, lane, originalIndex }) => {
           const startPct  = toPercent(event.start)
@@ -149,9 +187,9 @@ export function ContextStrip({ date, events }: Readonly<ContextStripProps>) {
 
       {/* Event count + switch count */}
       <div style={styles.count}>
-        {dayEvents.length > 0 ? (
+        {dayEvents.length + allDayEvents.length > 0 ? (
           <>
-            <span style={styles.countNum}>{dayEvents.length}</span>
+            <span style={styles.countNum}>{dayEvents.length + allDayEvents.length}</span>
             {switchIndices.size > 0 && (
               <span style={styles.switchCount}>{switchIndices.size}↕</span>
             )}

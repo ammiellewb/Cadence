@@ -46,7 +46,7 @@ export interface WeeklyIntentions {
 export type SyncStatus =
   | { status: 'idle' }
   | { status: 'syncing'; source: string }
-  | { status: 'done'; eventsImported: number }
+  | { status: 'done'; eventsImported: number; totalEvents?: number }
   | { status: 'error'; message: string }
 
 export interface TraceStep {

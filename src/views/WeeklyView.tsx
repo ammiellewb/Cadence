@@ -1,4 +1,4 @@
-import React, { useState } from 'react'
+import React, { useEffect, useState } from 'react'
 import { addWeeks, getISOWeek, getISOWeekYear, startOfISOWeek } from 'date-fns'
 import { useWeekData } from '../hooks/useWeekData'
 import { BreakdownBar } from '../components/BreakdownBar'
@@ -45,10 +45,24 @@ function isFutureWeek(weekKey: string): boolean {
   return targetOrd > currentOrd
 }
 
+// All-day events are hidden by default; the choice is remembered per machine.
+const SHOW_ALL_DAY_KEY = 'cadence.showAllDay'
+
+function loadShowAllDay(): boolean {
+  try { return localStorage.getItem(SHOW_ALL_DAY_KEY) === '1' } catch { return false }
+}
+
 export function WeeklyView({ weekKey }: WeeklyViewProps) {
   const { events, analysis, loading } = useWeekData(weekKey)
   const [showSwitchTip, setShowSwitchTip] = useState(false)
+  const [showAllDay, setShowAllDay] = useState<boolean>(loadShowAllDay)
   const futureWeek = isFutureWeek(weekKey)
+
+  useEffect(() => {
+    try { localStorage.setItem(SHOW_ALL_DAY_KEY, showAllDay ? '1' : '0') } catch { /* ignore */ }
+  }, [showAllDay])
+
+  const allDayCount = events.filter(e => e.isAllDay).length
 
   const days = getDaysOfWeek(weekKey)
 
@@ -81,7 +95,16 @@ export function WeeklyView({ weekKey }: WeeklyViewProps) {
                 Daily Timeline
                 <span style={styles.sectionHint}>&nbsp;·&nbsp;midnight – midnight</span>
               </h3>
-              <div style={{ position: 'relative' }}>
+              <div style={styles.controls}>
+                <label style={styles.toggle} title="Show all-day and multi-day events as a band above each day">
+                  <input
+                    type="checkbox"
+                    checked={showAllDay}
+                    onChange={e => setShowAllDay(e.target.checked)}
+                    style={styles.toggleBox}
+                  />
+                  All-day events{allDayCount > 0 ? ` (${allDayCount})` : ''}
+                </label>
                 <span
                   style={styles.switchLabel}
                   onMouseEnter={() => setShowSwitchTip(true)}
@@ -104,6 +127,7 @@ export function WeeklyView({ weekKey }: WeeklyViewProps) {
                   key={day.toISOString()}
                   date={day}
                   events={events}
+                  includeAllDay={showAllDay}
                 />
               ))}
             </div>
@@ -115,6 +139,7 @@ export function WeeklyView({ weekKey }: WeeklyViewProps) {
               {events.filter(e => !e.isAllDay).length} timed events this week
               &nbsp;·&nbsp;
               {Math.round(events.filter(e => !e.isAllDay).reduce((s, e) => s + e.durationMinutes, 0) / 60 * 10) / 10}h total
+              {showAllDay && allDayCount > 0 && <>&nbsp;·&nbsp;{allDayCount} all-day</>}
             </div>
           )}
         </>
@@ -159,6 +184,26 @@ const styles: Record<string, React.CSSProperties> = {
     display: 'flex',
     alignItems: 'baseline',
     justifyContent: 'space-between'
+  },
+  controls: {
+    position: 'relative',
+    display: 'flex',
+    alignItems: 'center',
+    gap: 14
+  },
+  toggle: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: 6,
+    fontSize: 11,
+    color: 'var(--color-text-secondary)',
+    cursor: 'pointer',
+    userSelect: 'none'
+  },
+  toggleBox: {
+    accentColor: 'var(--color-accent)',
+    margin: 0,
+    cursor: 'pointer'
   },
   switchLabel: {
     fontSize: 11,

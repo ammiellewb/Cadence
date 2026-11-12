@@ -350,12 +350,13 @@ async function performSync(): Promise<void> {
       : path.join(app.getAppPath(), 'resources')
 
     const { eventsImported, source } = await syncCalendars(db, resourcesPath)
+    const totalEvents = getEventCount(db)
 
-    send({ status: 'done', eventsImported })
+    send({ status: 'done', eventsImported, totalEvents })
 
     const apiKey = getApiKey(app.getPath('userData'))
     if (!apiKey) {
-      console.warn('[main] No API key — skipping Claude analysis')
+      console.warn('[main] No ANTHROPIC_API_KEY — skipping categorization and analysis')
       return
     }
 
@@ -385,7 +386,7 @@ async function performSync(): Promise<void> {
       return
     }
 
-    send({ status: 'done', eventsImported })
+    send({ status: 'done', eventsImported, totalEvents })
   } catch (err: any) {
     console.error('[main] Sync error:', err)
     send({ status: 'error', message: err?.message ?? String(err) })

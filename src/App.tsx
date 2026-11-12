@@ -1,5 +1,5 @@
-import React, { useState } from 'react'
-import { getISOWeek, getISOWeekYear } from 'date-fns'
+import React, { useEffect, useState } from 'react'
+import { currentWeekKey, shiftWeekKey } from './weekKeys'
 import { Sidebar } from './components/Sidebar'
 import { WeeklyView } from './views/WeeklyView'
 import { ThematicDays } from './views/ThematicDays'
@@ -11,17 +11,34 @@ import { useSync } from './hooks/useSync'
 
 type View = 'weekly' | 'themes' | 'insights' | 'agent' | 'settings'
 
-function getCurrentWeekKey(): string {
-  const now = new Date()
-  const week = getISOWeek(now)
-  const year = getISOWeekYear(now)
-  return `${year}-W${String(week).padStart(2, '0')}`
+// Keystrokes aimed at a form control should not also flip the week.
+function isTypingTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false
+  const tag = target.tagName
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable
 }
 
 export default function App() {
   const [currentView, setCurrentView] = useState<View>('weekly')
-  const [weekKey, setWeekKey] = useState<string>(getCurrentWeekKey)
+  const [weekKey, setWeekKey] = useState<string>(currentWeekKey)
   const { syncStatus, triggerSync } = useSync()
+
+  // ← / → step one week back / forward from any view.
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return
+      if (isTypingTarget(e.target)) return
+      if (e.key === 'ArrowLeft') {
+        e.preventDefault()
+        setWeekKey(k => shiftWeekKey(k, -1))
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault()
+        setWeekKey(k => shiftWeekKey(k, 1))
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [])
 
   const renderView = () => {
     switch (currentView) {

@@ -1,6 +1,22 @@
-import React from 'react'
-import { getISOWeek, getISOWeekYear, addWeeks, subWeeks, startOfISOWeek, endOfISOWeek, format } from 'date-fns'
+import React, { useCallback, useEffect, useRef, useState } from 'react'
+import { endOfISOWeek, format, startOfISOWeek } from 'date-fns'
 import { SyncStatus } from '../types'
+import { currentWeekKey, shiftWeekKey, weekKeyToDate } from '../weekKeys'
+
+// Drag the sidebar's right edge to resize; the width is remembered per machine.
+const SIDEBAR_WIDTH_KEY = 'cadence.sidebarWidth'
+const SIDEBAR_DEFAULT = 280
+const SIDEBAR_MIN = 200
+const SIDEBAR_MAX = 480
+
+function loadSidebarWidth(): number {
+  try {
+    const raw = localStorage.getItem(SIDEBAR_WIDTH_KEY)
+    const n = raw ? Number(raw) : NaN
+    if (Number.isFinite(n)) return Math.min(SIDEBAR_MAX, Math.max(SIDEBAR_MIN, n))
+  } catch { /* storage unavailable */ }
+  return SIDEBAR_DEFAULT
+}
 
 interface SidebarProps {
   currentView: 'weekly' | 'themes' | 'insights' | 'agent' | 'settings'
@@ -9,25 +25,6 @@ interface SidebarProps {
   onWeekChange: (weekKey: string) => void
   syncStatus: SyncStatus
   onSync: () => void
-}
-
-function weekKeyToDate(weekKey: string): Date {
-  // Parse 'YYYY-WNN' format
-  const match = weekKey.match(/^(\d{4})-W(\d{2})$/)
-  if (!match) return new Date()
-  const year = parseInt(match[1], 10)
-  const week = parseInt(match[2], 10)
-
-  // Get Jan 4 of the year (always in week 1), then add weeks
-  const jan4 = new Date(year, 0, 4)
-  const startOfWeek1 = startOfISOWeek(jan4)
-  return addWeeks(startOfWeek1, week - 1)
-}
-
-function dateToWeekKey(date: Date): string {
-  const week = getISOWeek(date)
-  const year = getISOWeekYear(date)
-  return `${year}-W${String(week).padStart(2, '0')}`
 }
 
 function formatWeekLabel(weekKey: string): string {
@@ -45,21 +42,49 @@ export function Sidebar({
   syncStatus,
   onSync
 }: SidebarProps) {
-  const goToPrevWeek = () => {
-    const date = weekKeyToDate(weekKey)
-    onWeekChange(dateToWeekKey(subWeeks(date, 1)))
-  }
+  const goToPrevWeek = () => onWeekChange(shiftWeekKey(weekKey, -1))
+  const goToNextWeek = () => onWeekChange(shiftWeekKey(weekKey, 1))
+  const goToCurrentWeek = () => onWeekChange(currentWeekKey())
 
-  const goToNextWeek = () => {
-    const date = weekKeyToDate(weekKey)
-    onWeekChange(dateToWeekKey(addWeeks(date, 1)))
-  }
+  const isCurrentWeek = weekKey === currentWeekKey()
 
-  const goToCurrentWeek = () => {
-    onWeekChange(dateToWeekKey(new Date()))
-  }
+  // Resizable width
+  const [width, setWidth] = useState<number>(loadSidebarWidth)
+  const [dragging, setDragging] = useState(false)
+  const dragStart = useRef<{ x: number; width: number } | null>(null)
 
-  const isCurrentWeek = weekKey === dateToWeekKey(new Date())
+  const onHandleMouseDown = useCallback((e: React.MouseEvent) => {
+    e.preventDefault()
+    dragStart.current = { x: e.clientX, width }
+    setDragging(true)
+  }, [width])
+
+  useEffect(() => {
+    if (!dragging) return
+    const onMove = (e: MouseEvent) => {
+      if (!dragStart.current) return
+      const next = dragStart.current.width + (e.clientX - dragStart.current.x)
+      setWidth(Math.min(SIDEBAR_MAX, Math.max(SIDEBAR_MIN, next)))
+    }
+    const onUp = () => {
+      setDragging(false)
+      dragStart.current = null
+      setWidth(w => {
+        try { localStorage.setItem(SIDEBAR_WIDTH_KEY, String(w)) } catch { /* ignore */ }
+        return w
+      })
+    }
+    window.addEventListener('mousemove', onMove)
+    window.addEventListener('mouseup', onUp)
+    document.body.style.cursor = 'col-resize'
+    document.body.style.userSelect = 'none'
+    return () => {
+      window.removeEventListener('mousemove', onMove)
+      window.removeEventListener('mouseup', onUp)
+      document.body.style.cursor = ''
+      document.body.style.userSelect = ''
+    }
+  }, [dragging])
 
   const navItems: Array<{ id: 'weekly' | 'themes' | 'insights' | 'agent'; label: string; icon: string }> = [
     { id: 'weekly', label: 'Weekly Breakdown', icon: '▦' },
@@ -72,7 +97,9 @@ export function Sidebar({
     switch (syncStatus.status) {
       case 'idle': return 'Sync'
       case 'syncing': return 'Syncing…'
-      case 'done': return `Synced (${syncStatus.eventsImported} events)`
+      case 'done': return syncStatus.totalEvents != null
+        ? `Synced (${syncStatus.totalEvents.toLocaleString()} events, ${syncStatus.eventsImported} refreshed)`
+        : `Synced (${syncStatus.eventsImported} events)`
       case 'error': return 'Sync Error'
     }
   })()
@@ -83,7 +110,7 @@ export function Sidebar({
     : '#888'
 
   return (
-    <aside style={styles.sidebar}>
+    <aside style={{ ...styles.sidebar, width }}>
       {/* App title */}
       <div style={styles.title}>
         <span style={styles.titleDot}>🗓️</span> Cadence
@@ -159,6 +186,17 @@ export function Sidebar({
           ↻
         </button>
       </div>
+
+      {/* Resize handle */}
+      <div
+        style={{ ...styles.resizeHandle, ...(dragging ? styles.resizeHandleActive : {}) }}
+        onMouseDown={onHandleMouseDown}
+        onDoubleClick={() => {
+          setWidth(SIDEBAR_DEFAULT)
+          try { localStorage.setItem(SIDEBAR_WIDTH_KEY, String(SIDEBAR_DEFAULT)) } catch { /* ignore */ }
+        }}
+        title="Drag to resize · double-click to reset"
+      />
     </aside>
   )
 }
@@ -166,7 +204,6 @@ export function Sidebar({
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const styles: Record<string, any> = {
   sidebar: {
-    width: 'var(--sidebar-width)',
     background: 'var(--color-surface)',
     borderRight: '1px solid var(--color-border)',
     display: 'flex',
@@ -174,7 +211,22 @@ const styles: Record<string, any> = {
     padding: '16px 0',
     height: '100vh',
     flexShrink: 0,
+    position: 'relative',
     WebkitAppRegion: 'drag' as any
+  },
+  resizeHandle: {
+    position: 'absolute',
+    top: 0,
+    right: -3,
+    width: 6,
+    height: '100%',
+    cursor: 'col-resize',
+    zIndex: 10,
+    WebkitAppRegion: 'no-drag' as any
+  },
+  resizeHandleActive: {
+    background: 'var(--color-accent)',
+    opacity: 0.5
   },
   title: {
     fontSize: 18,
@@ -271,7 +323,7 @@ const styles: Record<string, any> = {
   },
   syncSection: {
     display: 'flex',
-    alignItems: 'center',
+    alignItems: 'flex-start',
     gap: 8,
     padding: '12px 20px',
     borderTop: '1px solid var(--color-border)',
@@ -283,13 +335,13 @@ const styles: Record<string, any> = {
     width: 7,
     height: 7,
     borderRadius: '50%',
-    flexShrink: 0
+    flexShrink: 0,
+    marginTop: 4
   },
   syncText: {
     flex: 1,
-    overflow: 'hidden',
-    textOverflow: 'ellipsis',
-    whiteSpace: 'nowrap'
+    lineHeight: 1.4,
+    overflowWrap: 'anywhere'
   },
   syncBtn: {
     fontSize: 16,
