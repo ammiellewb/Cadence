@@ -9,7 +9,7 @@ Cadence is a local macOS calendar app I built because I’ve been timeboxing for
 - Syncs macOS Calendar through a Swift EventKit helper.
 - Imports exported `.ics` calendar files as a fallback.
 - Stores events and analysis locally in SQLite.
-- Categorizes events with a layered pipeline: cache, local keyword model, Ollama, then OpenAI for unresolved titles.
+- Categorizes events with a layered pipeline: cache, local keyword model, Ollama, then Claude Haiku for unresolved titles. Titles no layer can place are parked with a growing retry cooldown.
 - Shows weekly category breakdowns and day-by-day timeline strips.
 - Helps me see how full my calendar is at a glance.
 - Detects context switches between back-to-back events in different categories.
@@ -26,7 +26,7 @@ Cadence is a local macOS calendar app I built because I’ve been timeboxing for
 - SQLite via `better-sqlite3`
 - Swift + EventKit
 - `ical.js`
-- Vercel AI SDK with OpenAI models
+- Anthropic SDK (Claude Haiku 5.5 for classification, Claude Opus 5.5 for weekly analysis and the week planner)
 - Ollama for local fallback classification
 - LangGraph for the week planner state machine
 - MCP SDK
@@ -41,7 +41,7 @@ On sync, uncategorized events run through the categorization pipeline in `electr
 1. Exact title cache lookup.
 2. Local keyword model trained from prior categorized events.
 3. Ollama classification when available.
-4. Batched OpenAI classification for remaining unique titles.
+4. Batched Claude Haiku classification for remaining unique titles.
 
 Weekly analysis is generated from local event data and rendered in the React app. The renderer talks to Electron through the preload bridge only.
 
