@@ -6,6 +6,8 @@ import { createTools, type ToolDef } from '../../tools'
 import type { TraceStep } from '../../../src/types'
 import { ProposedChangeSchema, type ProposedChange } from '../../schemas'
 import { WeekPlanState } from '../state'
+import { describeHabitsForPlanner } from '../../../electron/habits'
+import { getIntentions } from '../../../electron/db'
 
 const PLANNER_MODEL = 'claude-opus-5-5'
 // Each iteration is one model turn; the brief asks for 4 queries plus proposals.
@@ -29,7 +31,7 @@ function summarizeToolResult(toolName: string, r: any): string {
   return summary
 }
 
-function buildSystemPrompt(state: typeof WeekPlanState.State): string {
+function buildSystemPrompt(state: typeof WeekPlanState.State, intentions: string[], habits: string): string {
   const constraintBlock = state.constraints.length > 0
     ? `\nConstraints (do NOT propose moving these):\n${state.constraints.map(c => `• ${c}`).join('\n')}\n`
     : ''
@@ -38,12 +40,18 @@ function buildSystemPrompt(state: typeof WeekPlanState.State): string {
     ? `\nEnergy profile (last 8 weeks):\n• High-focus days: ${state.energyProfile.highFocusDays.join(', ')}\n• Low-focus days: ${state.energyProfile.lowFocusDays.join(', ')}\n• Avg deep work: ${state.energyProfile.avgDeepWorkMinutesPerDay}min/day\n`
     : ''
 
+  const intentionsBlock = intentions.length > 0
+    ? `\nThe user's intentions for this week (set at their weekly check-in):\n${intentions.map(i => `• ${i}`).join('\n')}\n`
+    : ''
+
+  const habitsBlock = habits ? `\n${habits}\n` : ''
+
   const redraftBlock = state.draftRound > 0
     ? `\nThis is draft round ${state.draftRound + 1}. The previous plan was rejected.\nReason: ${state.rejectionReason || 'No specific reason given — try a different restructuring approach.'}\nAdjust your proposals accordingly.\n`
     : ''
 
   return `You are Cadence, an intelligent calendar assistant. You help users understand and restructure their weekly schedule.
-${constraintBlock}${energyBlock}${redraftBlock}
+${constraintBlock}${energyBlock}${intentionsBlock}${habitsBlock}${redraftBlock}
 Your job:
 1. Query the calendar to understand what's scheduled this week
 2. Check context switching patterns (high-switch days = cognitive overhead)
@@ -57,6 +65,8 @@ Rules:
 - Prefer scheduling deep work on identified high-focus days
 - Use propose_schedule_change once per concrete suggestion
 - Proposals queue for human approval — you never write directly to the calendar
+- When habits are listed above, protect the blocks already planned for a habit that is behind its goal, and flag any that sit outside the times the habit has usually happened
+- Never propose moving a habit block onto a day that already has one
 - Be specific: reference actual event titles and times
 - End with a concise 2-3 sentence summary of what you found and proposed`
 }
@@ -95,13 +105,21 @@ export function createDraftNode(
       }),
     )
 
+    const intentionsFor = (weekKey: string): string[] => getIntentions(db, weekKey)?.intentions ?? []
+    let habitContext = ''
+    try {
+      habitContext = describeHabitsForPlanner(db, state.weekKey, intentionsFor)
+    } catch (err) {
+      console.error('[draftNode] habit context unavailable:', err)
+    }
+
     const runner = client.beta.messages.toolRunner({
       model: PLANNER_MODEL,
       max_tokens: 8192,
       max_iterations: MAX_ITERATIONS,
       output_config: { effort: 'medium' },
       tools,
-      system: buildSystemPrompt(state),
+      system: buildSystemPrompt(state, intentionsFor(state.weekKey), habitContext),
       messages: [{
         role: 'user',
         content: `Plan the week of ${state.weekKey}. Query my calendar, check context switching, review category breakdown and deep work history, then propose a restructured schedule.`,

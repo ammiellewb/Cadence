@@ -32,6 +32,10 @@ import {
   updateProposalStatus,
 } from './db'
 import { syncCalendars } from './calendarSync'
+import {
+  getTerms, saveTerm, deleteTerm, getHabits, saveHabit, deleteHabit,
+  getWeeklyCheckin, saveWeeklyCheckin,
+} from './habits'
 import { parseIcsFile } from './icsParser'
 import { generateThematicDays, generateInsights } from './claudeClient'
 import { categorizeTitlesWithClaude } from './anthropicClassifier'
@@ -262,6 +266,8 @@ async function _runPipelineImpl(apiKey: string): Promise<void> {
 
 // ─── Analysis helper ─────────────────────────────────────────────────────────
 
+const ANALYSIS_REFRESH_MS = 24 * 60 * 60 * 1000
+
 async function analyzeWeek(weekKey: string, apiKey: string): Promise<void> {
   if (isFutureWeek(weekKey)) return
 
@@ -363,30 +369,19 @@ async function performSync(): Promise<void> {
     // Run categorization pipeline across all uncategorized events (global, not per-week)
     await runCategorizationPipeline(apiKey)
 
-    // Analyze current week
+    // Analyze the current week only, and at most once a day: this runs on every
+    // hourly sync, and each analysis is two Opus calls. Saving intentions
+    // deletes the stored analysis, which forces a fresh one. Past weeks are
+    // never analyzed here; the user asks for those one at a time.
     const weekKey = currentWeekKey()
-    await analyzeWeek(weekKey, apiKey)
-
-    // Backfill analysis for recent weeks that have events but no saved analysis
-    const recentWeeks = db.prepare(`
-      SELECT DISTINCT e.week_key FROM events e
-      LEFT JOIN weekly_analysis wa ON wa.week_key = e.week_key
-      WHERE e.week_key IS NOT NULL AND wa.week_key IS NULL
-      ORDER BY e.week_key DESC
-      LIMIT 8
-    `).all() as { week_key: string }[]
-
-    for (const { week_key } of recentWeeks) {
-      if (isFutureWeek(week_key) || week_key === weekKey) continue
-      await analyzeWeek(week_key, apiKey)
+    const existing = getWeekAnalysis(db, weekKey)
+    if (!existing || Date.now() - existing.generatedAt > ANALYSIS_REFRESH_MS) {
+      await analyzeWeek(weekKey, apiKey)
     }
 
-    if (lastAiErrorMessage) {
-      send({ status: 'error', message: lastAiErrorMessage })
-      return
-    }
-
-    send({ status: 'done', eventsImported, totalEvents })
+    // The calendar itself synced; a failed analysis call is reported alongside
+    // it instead of being shown as a failed sync.
+    send({ status: 'done', eventsImported, totalEvents, aiError: lastAiErrorMessage ?? undefined })
   } catch (err: any) {
     console.error('[main] Sync error:', err)
     send({ status: 'error', message: err?.message ?? String(err) })
@@ -448,20 +443,30 @@ function registerIpcHandlers(): void {
 
       const existing = getWeekAnalysis(db, weekKey)
       if (existing) return existing
-
-      // Lazy-generate analysis for historical weeks when the user opens them.
-      const apiKey = getApiKey(app.getPath('userData'))
-      if (!apiKey) return null
-
-      const events = getWeekEvents(db, weekKey)
-      if (events.length === 0) return null
-
-      await runCategorizationPipeline(apiKey)
-      await analyzeWeek(weekKey, apiKey)
-      return getWeekAnalysis(db, weekKey)
+      // Opening a week never spends API calls; see generate-week-analysis.
+      return null
     } catch (err) {
       console.error('[main] get-week-analysis error:', err)
       return null
+    }
+  })
+
+  // Explicit, per-week request from the Insights and Thematic Days views.
+  ipcMain.handle('generate-week-analysis', async (_event, weekKey: string) => {
+    try {
+      if (isFutureWeek(weekKey)) return { success: false, error: 'Future weeks are not analyzed' }
+      const apiKey = getApiKey(app.getPath('userData'))
+      if (!apiKey) return { success: false, error: 'No API key configured' }
+      if (getWeekEvents(db, weekKey).length === 0) return { success: false, error: 'No events in this week' }
+
+      clearAiError()
+      await runCategorizationPipeline(apiKey)
+      await analyzeWeek(weekKey, apiKey)
+      if (lastAiErrorMessage) return { success: false, error: lastAiErrorMessage }
+      return { success: true, analysis: getWeekAnalysis(db, weekKey) }
+    } catch (err: any) {
+      console.error('[main] generate-week-analysis error:', err)
+      return { success: false, error: err?.message ?? String(err) }
     }
   })
 
@@ -633,6 +638,69 @@ function registerIpcHandlers(): void {
     } catch (err) {
       console.error('[main] save-intentions error:', err)
       return { success: false }
+    }
+  })
+
+  // ── Terms, habits and the weekly check-in ──────────────────────────────────
+
+  const intentionsFor = (weekKey: string): string[] => getIntentions(db, weekKey)?.intentions ?? []
+
+  ipcMain.handle('get-terms', () => {
+    try { return getTerms(db) } catch (err) {
+      console.error('[main] get-terms error:', err)
+      return []
+    }
+  })
+
+  ipcMain.handle('save-term', (_event, term) => {
+    try { return { success: true, term: saveTerm(db, term) } } catch (err: any) {
+      return { success: false, error: err?.message ?? String(err) }
+    }
+  })
+
+  ipcMain.handle('delete-term', (_event, id: number) => {
+    try { deleteTerm(db, id); return { success: true } } catch (err: any) {
+      return { success: false, error: err?.message ?? String(err) }
+    }
+  })
+
+  ipcMain.handle('get-habits', () => {
+    try { return getHabits(db) } catch (err) {
+      console.error('[main] get-habits error:', err)
+      return []
+    }
+  })
+
+  ipcMain.handle('save-habit', (_event, habit) => {
+    try { return { success: true, id: saveHabit(db, habit) } } catch (err: any) {
+      return { success: false, error: err?.message ?? String(err) }
+    }
+  })
+
+  ipcMain.handle('delete-habit', (_event, id: number) => {
+    try { deleteHabit(db, id); return { success: true } } catch (err: any) {
+      return { success: false, error: err?.message ?? String(err) }
+    }
+  })
+
+  ipcMain.handle('get-checkin', (_event, weekKey: string) => {
+    try { return getWeeklyCheckin(db, weekKey, intentionsFor) } catch (err) {
+      console.error('[main] get-checkin error:', err)
+      return null
+    }
+  })
+
+  // Saves the notes for this week and the intentions for the next one. Unlike
+  // save-intentions this never calls the API: next week has no analysis yet.
+  ipcMain.handle('save-checkin', (_event, weekKey: string, notes: Record<number, string>, reflection: string, nextWeekKey: string, nextIntentions: string[]) => {
+    try {
+      saveWeeklyCheckin(db, weekKey, notes, reflection)
+      const filtered = (nextIntentions ?? []).map(s => String(s).trim()).filter(Boolean).slice(0, 3)
+      saveIntentions(db, nextWeekKey, filtered)
+      return { success: true }
+    } catch (err: any) {
+      console.error('[main] save-checkin error:', err)
+      return { success: false, error: err?.message ?? String(err) }
     }
   })
 

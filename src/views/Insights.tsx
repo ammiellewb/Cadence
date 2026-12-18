@@ -102,7 +102,7 @@ function InsightCardItem({ card }: Readonly<{ card: InsightCard }>) {
 // ─── Main view ────────────────────────────────────────────────────────────────
 
 export function Insights({ weekKey }: Readonly<InsightsProps>) {
-  const { analysis, loading } = useWeekData(weekKey)
+  const { analysis, loading, generate, generating, generateError } = useWeekData(weekKey)
   const futureWeek = isFutureWeek(weekKey)
 
   const [breakdowns, setBreakdowns]       = useState<WeeklyBreakdown[]>([])
@@ -161,8 +161,20 @@ export function Insights({ weekKey }: Readonly<InsightsProps>) {
         <p style={styles.emptyBody}>
           {futureWeek
             ? 'Insights are generated only for past and current weeks.'
-            : 'Insights are generated after events are synced and categorized. Make sure your Anthropic API key is configured and trigger a sync.'}
+            : 'Insights are written automatically for the current week only. For any other week, generate them here; each week costs about two Claude Opus calls.'}
         </p>
+        {!futureWeek && (
+          <>
+            <button
+              style={{ padding: '7px 16px', borderRadius: 6, fontSize: 12, fontWeight: 600, background: 'var(--color-accent)', color: '#fff', opacity: generating ? 0.6 : 1 }}
+              onClick={generate}
+              disabled={generating}
+            >
+              {generating ? 'Generating…' : 'Generate for this week'}
+            </button>
+            {generateError && <p style={styles.emptyBody}>{generateError}</p>}
+          </>
+        )}
       </div>
     )
   }
