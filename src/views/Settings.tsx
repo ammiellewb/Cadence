@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react'
+import { TermsAndHabitsSection } from './HabitSettings'
 import { getBridge, BridgeCategory } from '../bridge'
 import { useCategories } from '../CategoriesContext'
 import { PALETTE_16 } from '../colors'
@@ -481,6 +482,8 @@ export function Settings() {
       <h2 style={styles.heading}>Settings</h2>
 
       <ApiKeySection />
+
+      <TermsAndHabitsSection />
 
       <CategoriesSection />
 

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useMemo, useState } from 'react'
 import { addWeeks, getISOWeek, getISOWeekYear, startOfISOWeek } from 'date-fns'
 import { useWeekData } from '../hooks/useWeekData'
 import { BreakdownBar } from '../components/BreakdownBar'
@@ -53,7 +53,7 @@ function loadShowAllDay(): boolean {
 }
 
 export function WeeklyView({ weekKey }: WeeklyViewProps) {
-  const { events, analysis, loading } = useWeekData(weekKey)
+  const { events, loading } = useWeekData(weekKey)
   const [showSwitchTip, setShowSwitchTip] = useState(false)
   const [showAllDay, setShowAllDay] = useState<boolean>(loadShowAllDay)
   const futureWeek = isFutureWeek(weekKey)
@@ -63,6 +63,24 @@ export function WeeklyView({ weekKey }: WeeklyViewProps) {
   }, [showAllDay])
 
   const allDayCount = events.filter(e => e.isAllDay).length
+
+  // Share of time per category, straight from the events: this is arithmetic
+  // and must not wait on the AI analysis. Same rule as the main process uses:
+  // timed events that start and end on the same day.
+  const breakdown = useMemo(() => {
+    const minutes: Record<string, number> = {}
+    let total = 0
+    for (const e of events) {
+      if (e.isAllDay || e.durationMinutes >= 1440 || e.start.toDateString() !== e.end.toDateString()) continue
+      const cat = e.category ?? 'Other'
+      minutes[cat] = (minutes[cat] ?? 0) + e.durationMinutes
+      total += e.durationMinutes
+    }
+    if (total === 0) return null
+    const out: Record<string, number> = {}
+    for (const [cat, m] of Object.entries(minutes)) out[cat] = Math.round((m / total) * 1000) / 10
+    return out
+  }, [events])
 
   const days = getDaysOfWeek(weekKey)
 
@@ -77,13 +95,13 @@ export function WeeklyView({ weekKey }: WeeklyViewProps) {
           {/* Category breakdown bar */}
           <section style={styles.section}>
             <h3 style={styles.sectionTitle}>Time by Category</h3>
-            {analysis ? (
-              <BreakdownBar breakdown={analysis.breakdown} />
+            {breakdown && !futureWeek ? (
+              <BreakdownBar breakdown={breakdown} />
             ) : (
               <div style={styles.noData}>
                 {futureWeek
                   ? 'Category breakdown is disabled for future weeks. Analysis will start when this week starts.'
-                  : 'No analysis yet. Sync your calendars and ensure your API key is configured.'}
+                  : 'No timed events this week.'}
               </div>
             )}
           </section>

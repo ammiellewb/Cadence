@@ -1,6 +1,7 @@
 import Database from 'better-sqlite3'
 import { getISOWeek, getISOWeekYear } from 'date-fns'
 import { CalEvent, WeeklyAnalysis, WeeklyBreakdown } from '../src/types'
+import { initHabitTables } from './habits'
 
 export function normalizeTitle(title: string, calendarName: string): string {
   const cleaned = title
@@ -93,6 +94,8 @@ export function initDb(dbPath: string): Database.Database {
 
     CREATE INDEX IF NOT EXISTS idx_proposals_status ON proposals(status);
   `)
+
+  initHabitTables(db)
 
   // Seed default categories (INSERT OR IGNORE so existing rows are untouched)
   const insertCat = db.prepare(`
@@ -234,6 +237,63 @@ export function upsertEvents(db: Database.Database, events: CalEvent[]): void {
   })
 
   upsertMany(events)
+}
+
+// Remove EventKit rows the calendar no longer has. A sync only ever upserted,
+// so a block that was deleted, or a recurring occurrence that was moved (its id
+// carries the start time), stayed in SQLite forever and kept counting as time
+// spent. `events` must be everything the helper returned for [sinceTs, untilTs).
+// Returns the number of rows removed, or -1 when the prune was refused.
+export function pruneMissingEvents(
+  db: Database.Database,
+  sinceTs: number,
+  untilTs: number,
+  events: CalEvent[]
+): number {
+  // An empty result is what a revoked Calendar permission looks like; never
+  // treat it as "the user deleted everything".
+  if (events.length === 0) return -1
+
+  const run = db.transaction((): number => {
+    db.exec(`
+      CREATE TEMP TABLE IF NOT EXISTS sync_seen (
+        id TEXT, calendar_name TEXT, start_ts INTEGER, title TEXT
+      );
+      DELETE FROM sync_seen;
+      CREATE INDEX IF NOT EXISTS temp.idx_sync_seen_id  ON sync_seen(id);
+      CREATE INDEX IF NOT EXISTS temp.idx_sync_seen_key ON sync_seen(calendar_name, start_ts, title);
+    `)
+    const insert = db.prepare('INSERT INTO sync_seen (id, calendar_name, start_ts, title) VALUES (?, ?, ?, ?)')
+    for (const e of events) insert.run(e.id, e.calendarName, e.start.getTime(), e.title)
+
+    // A row survives if the helper returned its id, or returned the same
+    // calendar + start + title under another id (upsertEvents keeps the older
+    // row in that case).
+    const missing = `
+      source = 'eventkit' AND start_ts >= ? AND start_ts < ?
+      AND id NOT IN (SELECT id FROM sync_seen)
+      AND NOT EXISTS (
+        SELECT 1 FROM sync_seen s
+        WHERE s.calendar_name = events.calendar_name
+          AND s.start_ts = events.start_ts
+          AND s.title = events.title
+      )
+    `
+    const inWindow = (db.prepare(
+      `SELECT COUNT(*) AS n FROM events WHERE source = 'eventkit' AND start_ts >= ? AND start_ts < ?`
+    ).get(sinceTs, untilTs) as { n: number }).n
+    const gone = (db.prepare(`SELECT COUNT(*) AS n FROM events WHERE ${missing}`).get(sinceTs, untilTs) as { n: number }).n
+
+    // A calendar account that failed to load looks like a mass deletion. Past a
+    // quarter of the window, assume the read was partial and keep everything.
+    if (gone > Math.max(50, inWindow * 0.25)) return -1
+
+    db.prepare(`DELETE FROM events WHERE ${missing}`).run(sinceTs, untilTs)
+    db.exec('DELETE FROM sync_seen')
+    return gone
+  })
+
+  return run()
 }
 
 export function getEventCount(db: Database.Database): number {

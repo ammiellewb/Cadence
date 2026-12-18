@@ -4,7 +4,7 @@ import fs from 'fs'
 import Database from 'better-sqlite3'
 import { addMonths, subDays, subYears } from 'date-fns'
 import { CalEvent } from '../src/types'
-import { upsertEvents, logSync, getLastSyncTime } from './db'
+import { upsertEvents, pruneMissingEvents, logSync, getLastSyncTime } from './db'
 
 // A full pass re-reads the whole history (10y back, 3mo ahead). Between full
 // passes, hourly syncs only re-read a short window around "now": EventKit
@@ -114,6 +114,9 @@ export async function syncCalendars(
       '--until', String(until.getTime()),
     ])
     upsertEvents(db, events)
+    const pruned = pruneMissingEvents(db, since.getTime(), until.getTime(), events)
+    if (pruned > 0) console.log(`[calendarSync] removed ${pruned} events no longer in the calendar`)
+    if (pruned < 0) console.warn('[calendarSync] skipped removing missing events: the calendar read looked incomplete')
     logSync(db, mode === 'full' ? SOURCE_FULL : SOURCE_INCREMENTAL, events.length)
     console.log(`[calendarSync] ${mode} sync imported ${events.length} events (${since.toISOString().slice(0, 10)} → ${until.toISOString().slice(0, 10)})`)
     return { eventsImported: events.length, source: 'eventkit', mode }

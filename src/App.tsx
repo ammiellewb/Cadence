@@ -4,12 +4,12 @@ import { Sidebar } from './components/Sidebar'
 import { WeeklyView } from './views/WeeklyView'
 import { ThematicDays } from './views/ThematicDays'
 import { Insights } from './views/Insights'
+import { CheckIn } from './views/CheckIn'
 import { Settings } from './views/Settings'
-import { AgentTrace } from './views/AgentTrace'
 import { CategoriesProvider } from './CategoriesContext'
 import { useSync } from './hooks/useSync'
 
-type View = 'weekly' | 'themes' | 'insights' | 'agent' | 'settings'
+type View = 'weekly' | 'checkin' | 'themes' | 'insights' | 'settings'
 
 // Keystrokes aimed at a form control should not also flip the week.
 function isTypingTarget(target: EventTarget | null): boolean {
@@ -44,12 +44,12 @@ export default function App() {
     switch (currentView) {
       case 'weekly':
         return <WeeklyView weekKey={weekKey} />
+      case 'checkin':
+        return <CheckIn weekKey={weekKey} onOpenSettings={() => setCurrentView('settings')} />
       case 'themes':
         return <ThematicDays weekKey={weekKey} />
       case 'insights':
         return <Insights weekKey={weekKey} />
-      case 'agent':
-        return <AgentTrace weekKey={weekKey} />
       case 'settings':
         return <Settings />
     }

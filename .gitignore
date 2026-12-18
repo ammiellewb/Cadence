@@ -5,3 +5,6 @@ dist-app/
 .claude
 .env
 resources/cadence-helper
+
+# Private journal scans, transcripts and review
+me/

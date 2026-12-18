@@ -11,5 +11,14 @@ files:
   - dist/**
   - dist-electron/**
 mac:
-  target: dmg
+  # arm64 only: building for the host Node's architecture instead would rebuild
+  # better-sqlite3 in node_modules for it and break `npm run dev`.
+  target:
+    - target: dmg
+      arch: arm64
   category: public.app-category.productivity
+  # The bundled cadence-helper reads Calendar on the app's behalf; macOS refuses
+  # the request outright unless the app itself declares why it wants access.
+  extendInfo:
+    NSCalendarsFullAccessUsageDescription: Cadence reads your calendar events to show where your time goes. Events stay on this Mac.
+    NSCalendarsUsageDescription: Cadence reads your calendar events to show where your time goes. Events stay on this Mac.

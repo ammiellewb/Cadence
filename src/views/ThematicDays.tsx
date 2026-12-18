@@ -35,7 +35,7 @@ function isFutureWeek(weekKey: string): boolean {
 export function ThematicDays({ weekKey }: ThematicDaysProps) {
   const isCurrentWeek = weekKey === currentWeekKey()
   const futureWeek = isFutureWeek(weekKey)
-  const { analysis, loading } = useWeekData(weekKey)
+  const { analysis, loading, generate, generating, generateError } = useWeekData(weekKey)
   const hasThemes = analysis && analysis.themes && analysis.themes.length > 0
 
   // Intentions state
@@ -98,7 +98,7 @@ export function ThematicDays({ weekKey }: ThematicDaysProps) {
         {isCurrentWeek ? (
           <>
             <p style={styles.intentionsHint}>
-              Up to 3 priorities for the week. Claude will factor these into your thematic day and insight analysis.
+              Up to 3 priorities for the week. The same list is set at the end of last week's check-in; edit it in either place. Claude factors these into the day themes and insights.
             </p>
             <div style={styles.intentionsList}>
               {Array.from({ length: MAX_INTENTIONS }, (_, i) => (
@@ -170,8 +170,20 @@ export function ThematicDays({ weekKey }: ThematicDaysProps) {
             <p style={styles.emptyBody}>
               {futureWeek
                 ? 'Thematic day recommendations are generated only for past and current weeks.'
-                : 'Thematic day recommendations appear after a few weeks of calendar data have been synced and analyzed.'}
+                : 'Day themes are written automatically for the current week only. For any other week, generate them here.'}
             </p>
+            {!futureWeek && (
+              <>
+                <button
+                  style={{ padding: '7px 16px', borderRadius: 6, fontSize: 12, fontWeight: 600, background: 'var(--color-accent)', color: '#fff', opacity: generating ? 0.6 : 1 }}
+                  onClick={generate}
+                  disabled={generating}
+                >
+                  {generating ? 'Generating…' : 'Generate for this week'}
+                </button>
+                {generateError && <p style={styles.emptyBody}>{generateError}</p>}
+              </>
+            )}
           </div>
         )}
       </section>

@@ -19,8 +19,8 @@ function loadSidebarWidth(): number {
 }
 
 interface SidebarProps {
-  currentView: 'weekly' | 'themes' | 'insights' | 'agent' | 'settings'
-  onViewChange: (view: 'weekly' | 'themes' | 'insights' | 'agent' | 'settings') => void
+  currentView: 'weekly' | 'checkin' | 'themes' | 'insights' | 'settings'
+  onViewChange: (view: 'weekly' | 'checkin' | 'themes' | 'insights' | 'settings') => void
   weekKey: string
   onWeekChange: (weekKey: string) => void
   syncStatus: SyncStatus
@@ -86,26 +86,29 @@ export function Sidebar({
     }
   }, [dragging])
 
-  const navItems: Array<{ id: 'weekly' | 'themes' | 'insights' | 'agent'; label: string; icon: string }> = [
+  const navItems: Array<{ id: 'weekly' | 'checkin' | 'themes' | 'insights'; label: string; icon: string }> = [
     { id: 'weekly', label: 'Weekly Breakdown', icon: '▦' },
+    { id: 'checkin', label: 'Weekly Check-in', icon: '✓' },
     { id: 'themes', label: 'Thematic Days', icon: '◈' },
     { id: 'insights', label: 'Insights', icon: '◎' },
-    { id: 'agent', label: 'Week Planner', icon: '◆' },
   ]
 
   const syncLabel = (() => {
     switch (syncStatus.status) {
       case 'idle': return 'Sync'
       case 'syncing': return 'Syncing…'
-      case 'done': return syncStatus.totalEvents != null
-        ? `Synced (${syncStatus.totalEvents.toLocaleString()} events, ${syncStatus.eventsImported} refreshed)`
-        : `Synced (${syncStatus.eventsImported} events)`
+      case 'done': {
+        const synced = syncStatus.totalEvents != null
+          ? `Synced (${syncStatus.totalEvents.toLocaleString()} events, ${syncStatus.eventsImported} refreshed)`
+          : `Synced (${syncStatus.eventsImported} events)`
+        return syncStatus.aiError ? `${synced} · AI analysis failed, check the API key in Settings` : synced
+      }
       case 'error': return 'Sync Error'
     }
   })()
 
   const syncColor = syncStatus.status === 'error' ? '#ff4d4f'
-    : syncStatus.status === 'done' ? '#52c41a'
+    : syncStatus.status === 'done' ? (syncStatus.aiError ? '#fa8c16' : '#52c41a')
     : syncStatus.status === 'syncing' ? '#fa8c16'
     : '#888'
 
